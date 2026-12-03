@@ -87,6 +87,9 @@ left alone. Unknown settings are an error, so typos don't pass silently.
 - **Fades** (`fade_ms`, 400 ms for a set) are drawn at up to 30 frames a second. Frames are
   coalesced, so a slow SMBus device skips frames instead of lagging behind a slider.
 - **Devices** are put in their most direct mode (`Direct` where they have one) on every connect.
+  OpenRGB takes clients before it has finished detecting devices (at boot, RAM and the board
+  appear seconds later), so the agent checks the device count every 10 s and reconnects when it
+  changes.
 - **Restarts.** The last state is kept in `/var/lib/ul-openrgb/state.json`, so the lights come back
   before the broker is reached; retained `set` messages then bring them up to date.
 - **Commands.** `identify` blinks a part (or all) white. `reboot` restarts the agent, never the PC.

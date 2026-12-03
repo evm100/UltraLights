@@ -207,6 +207,27 @@ def test_source_worker_draws_reconnects_and_reapplies(tmp_path):
         w.join(3)
 
 
+def test_source_worker_picks_up_devices_detected_after_connect(tmp_path, monkeypatch):
+    # At boot OpenRGB serves SDK clients before it has detected everything: the first list is partial.
+    monkeypatch.setattr("ul_openrgb.sources.PING_S", 0.05)
+    c = conf(tmp_path)
+    sim = SimBackend()
+    full = sim.devices
+    sim.devices = [d for d in full if d.type == "gpu"]
+    seen: list[SourceStatus] = []
+    w = SourceWorker(c.sources["pve"], c.parts_on("pve"), Parts(list(c.parts)), sim, lambda _k, st: seen.append(st))
+    w.start()
+    try:
+        _wait(lambda: seen and seen[-1].online)
+        assert seen[-1].parts["ram"][1] == 0
+        sim.devices = full  # detection finished
+        _wait(lambda: seen[-1].parts["ram"] == (12, 1))
+        assert seen[-1].online
+    finally:
+        w.stop()
+        w.join(3)
+
+
 def test_info_matches_contract(tmp_path):
     c = conf(tmp_path)
     a = Agent(c, backends={"pve": SimBackend(), "vm": SimBackend()})

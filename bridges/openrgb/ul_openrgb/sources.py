@@ -29,10 +29,16 @@ class Device:
     leds: int
 
 
+class DevicesChanged(Exception):
+    """The server's device list no longer matches the one read at connect. OpenRGB accepts SDK
+    clients while it is still detecting devices (at boot, SMBus RAM and the board show up seconds
+    later), so the first list can be empty or partial: reconnect to pick up the full one."""
+
+
 class Backend(Protocol):
     def connect(self) -> list[Device]: ...
     def set_color(self, dev: Device, rgb: RGB) -> None: ...
-    def ping(self) -> None: ...
+    def ping(self) -> None: ...  # raises DevicesChanged when the device list changed
     def close(self) -> None: ...
 
 
@@ -44,6 +50,7 @@ class OpenRGBBackend:
         self.client_name = client_name
         self.client = None
         self.devs: dict[int, object] = {}
+        self.count = 0
 
     def connect(self) -> list[Device]:
         from openrgb import OpenRGBClient  # imported here so tests and `discover --help` don't need it
@@ -53,6 +60,7 @@ class OpenRGBBackend:
         for d in self.client.devices:
             self.devs[d.id] = d
             out.append(Device(d.id, d.name, d.type.name.lower(), len(d.leds)))
+        self.count = len(out)
         return out
 
     def take(self, dev: Device) -> None:
@@ -69,7 +77,10 @@ class OpenRGBBackend:
         self.devs[dev.index].set_color(RGBColor(*rgb), fast=True)
 
     def ping(self) -> None:
+        # Also reads any DEVICE_LIST_UPDATED the server sent meanwhile (it resets device_num).
         self.client.comms.requestDeviceNum()
+        if self.client.device_num != self.count:
+            raise DevicesChanged(f"{self.count} -> {self.client.device_num} devices")
 
     def close(self) -> None:
         try:
@@ -90,10 +101,12 @@ class SimBackend:
         self.colors: dict[str, RGB] = {}
         self.writes = 0
         self.up = True
+        self.count = 0
 
     def connect(self) -> list[Device]:
         if not self.up:
             raise ConnectionRefusedError("sim source is down")
+        self.count = len(self.devices)
         return list(self.devices)
 
     def take(self, dev: Device) -> None:
@@ -108,6 +121,8 @@ class SimBackend:
     def ping(self) -> None:
         if not self.up:
             raise ConnectionResetError("sim source went down")
+        if len(self.devices) != self.count:
+            raise DevicesChanged(f"{self.count} -> {len(self.devices)} devices")
 
     def close(self) -> None:
         pass
@@ -160,6 +175,9 @@ class SourceWorker(threading.Thread):
                 devices = self.backend.connect()
                 backoff = 2.0
                 self._serve(devices)
+            except DevicesChanged as e:
+                log.info("%s (%s) device list changed (%s), reconnecting", self.src.key, self.src.address, e)
+                continue  # straight back (finally closes), no backoff; the status updates on reconnect
             except Exception as e:  # noqa: BLE001 - any failure means: drop the connection and retry
                 err = f"{e.__class__.__name__}: {e}"[:200] if str(e) else e.__class__.__name__
                 if self.status.online or self.status.error != err:
