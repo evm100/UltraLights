@@ -14,10 +14,19 @@
   let pairing = $state(null);
   let busy = $state(false);
   // Pairing codes are shown once; one made on the Nodes page is handed over through sessionStorage.
-  try {
-    const stashed = sessionStorage.getItem(`ul.pairing.${node.id}`);
-    if (stashed) { pairing = JSON.parse(stashed); sessionStorage.removeItem(`ul.pairing.${node.id}`); }
-  } catch {}
+  // Keyed on node.id so moving between bridges without a remount picks up (or clears) the code.
+  // Reloads hand in a fresh node object with the same id: only a different id resets the code.
+  let pairingFor = null;
+  $effect.pre(() => {
+    if (node.id === pairingFor) return;
+    pairingFor = node.id;
+    const key = `ul.pairing.${node.id}`;
+    pairing = null;
+    try {
+      const stashed = sessionStorage.getItem(key);
+      if (stashed) { pairing = JSON.parse(stashed); sessionStorage.removeItem(key); }
+    } catch {}
+  });
 
   let lv = $derived(live.devices[node.id]);
   let dev = $derived(lv ?? node);
