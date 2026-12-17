@@ -5,13 +5,14 @@
 
 static const char *const CHIP_NAMES[] = {"esp32c3", "esp32c6"};
 static const char *const KIND_NAMES[] = {"white", "cct", "rgb", "rgbw", "rgbcct",
-                                         "argb", "relay", "solenoid", "motion", "cycle"};
-static const char *const ROLE_NAMES[] = {"w", "warm", "cool", "r", "g", "b", "data", "coil", "in", "press"};
-static const char *const CH_TYPE_NAMES[] = {"pwm", "argb", "switch", "motion", "servo"};
+                                         "argb", "relay", "solenoid", "motion", "cycle", "feeder"};
+static const char *const ROLE_NAMES[] = {"w", "warm", "cool", "r", "g", "b", "data", "coil", "in", "press", "motor"};
+static const char *const CH_TYPE_NAMES[] = {"pwm", "argb", "switch", "motion", "servo", "feeder"};
 static const char *const ORDER_NAMES[] = {"GRB", "RGB", "BRG", "RBG", "GBR", "BGR", "GRBW", "RGBW"};
 static const char *const CHIPSET_NAMES[] = {"ws2812", "sk6812", "ws2811"};
 static const char *const OP_NAMES[] = {"identify", "reboot", "wifi_reset", "factory_reset",
-                                       "pulse", "ota", "selftest", "close", "sync"};
+                                       "pulse", "ota", "selftest", "close", "sync",
+                                       "load", "clear_fault"};
 
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
@@ -60,6 +61,7 @@ uint32_t ul_kind_caps(ul_kind_t k)
     case UL_KIND_SOLENOID: return UL_CAP_PULSE;
     case UL_KIND_MOTION: return UL_CAP_MOTION;
     case UL_KIND_CYCLE: return UL_CAP_ONOFF | UL_CAP_MODE;
+    case UL_KIND_FEEDER: return UL_CAP_FEED;
     default: return 0;
     }
 }
@@ -99,6 +101,9 @@ static int channel_from_cjson(const cJSON *c, ul_channel_desc_t *ch, jerr_t *e)
     ch->release_ms = 400;
     ch->n_modes = 1;
     strcpy(ch->modes[0], "on");
+    ch->slots = 9;
+    ch->slot_steps = 20;
+    ch->shake_steps = 3;
     char type[8];
     long long v;
     if (j_str(c, "id", ch->id, sizeof(ch->id), true, ul_is_key, e) < 0 ||
@@ -203,6 +208,56 @@ static int channel_from_cjson(const cJSON *c, ul_channel_desc_t *ch, jerr_t *e)
                 }
                 strcpy(ch->modes[ch->n_modes++], x->valuestring);
             }
+        }
+        break;
+    }
+    case UL_CH_FEEDER: {
+        static const char *const ok[] = {"id", "name", "type", "gpio", "dir_gpio", "en_gpio", "home_gpio",
+                                         "home_active_low", "reverse", "microsteps", "slots", "slot_steps",
+                                         "lug_steps", "shake_steps", NULL};
+        if (j_only(c, ok, ch->id, e) < 0 || j_int(c, "dir_gpio", 0, 30, &v, true, e) < 0) {
+            return J_BAD;
+        }
+        ch->dir_gpio = (int)v;
+        if (j_int(c, "en_gpio", 0, 30, &v, true, e) < 0) {
+            return J_BAD;
+        }
+        ch->en_gpio = (int)v;
+        if (j_int(c, "home_gpio", 0, 30, &v, true, e) < 0) {
+            return J_BAD;
+        }
+        ch->home_gpio = (int)v;
+        if (j_bool(c, "home_active_low", &ch->home_active_low, false, e) < 0 ||
+            j_bool(c, "reverse", &ch->reverse, false, e) < 0 ||
+            j_int(c, "microsteps", 1, 64, &v, true, e) < 0) {
+            return J_BAD;
+        }
+        if (v & (v - 1)) {
+            return j_fail(e, "channel %s: microsteps must be 1, 2, 4, 8, 16, 32 or 64", ch->id);
+        }
+        ch->microsteps = (uint8_t)v;
+        if (j_int(c, "lug_steps", 1, 7, &v, true, e) < 0) {
+            return J_BAD;
+        }
+        ch->lug_steps = (uint8_t)v;
+        int r;
+        if ((r = j_int(c, "slots", 1, 15, &v, false, e)) < 0) {
+            return J_BAD;
+        }
+        if (r == J_OK) {
+            ch->slots = (uint8_t)v;
+        }
+        if ((r = j_int(c, "slot_steps", 4, 400, &v, false, e)) < 0) {
+            return J_BAD;
+        }
+        if (r == J_OK) {
+            ch->slot_steps = (uint16_t)v;
+        }
+        if ((r = j_int(c, "shake_steps", 0, 4, &v, false, e)) < 0) {
+            return J_BAD;
+        }
+        if (r == J_OK) {
+            ch->shake_steps = (uint8_t)v;
         }
         break;
     }
@@ -328,6 +383,22 @@ cJSON *ul_channel_to_cjson(const ul_channel_desc_t *ch)
         }
         break;
     }
+    case UL_CH_FEEDER:
+        cJSON_AddNumberToObject(c, "dir_gpio", ch->dir_gpio);
+        cJSON_AddNumberToObject(c, "en_gpio", ch->en_gpio);
+        cJSON_AddNumberToObject(c, "home_gpio", ch->home_gpio);
+        if (ch->home_active_low) {
+            cJSON_AddBoolToObject(c, "home_active_low", true);
+        }
+        if (ch->reverse) {
+            cJSON_AddBoolToObject(c, "reverse", true);
+        }
+        cJSON_AddNumberToObject(c, "microsteps", ch->microsteps);
+        cJSON_AddNumberToObject(c, "slots", ch->slots);
+        cJSON_AddNumberToObject(c, "slot_steps", ch->slot_steps);
+        cJSON_AddNumberToObject(c, "lug_steps", ch->lug_steps);
+        cJSON_AddNumberToObject(c, "shake_steps", ch->shake_steps);
+        break;
     }
     return c;
 }

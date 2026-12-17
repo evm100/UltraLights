@@ -1,0 +1,1 @@
+{ "on": false, "feeder": { "left": 5, "today": 1, "max_today": 1, "last": 1766075400, "fault": "lost_steps", "skip": "fault" }, "src": "device", "seq": 0 }

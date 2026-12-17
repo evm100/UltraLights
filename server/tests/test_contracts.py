@@ -49,3 +49,21 @@ def test_config_cross_checks():
     assert any("role cool needs a pwm channel" in e for e in errs)
     assert any("already used by a" in e for e in errs)
     assert any("nope not on board" in e for e in errs)
+
+
+def test_feeder_config_checks():
+    board = json.loads((CONTRACTS / "examples/board/fish-tank.json").read_text())
+    good = json.loads((CONTRACTS / "examples/config/fish-tank.json").read_text())
+    assert contracts.check_config(board, good) == []
+    feeder = next(o for o in good["outputs"] if o["kind"] == "feeder")
+    # More feed times than the daily cap, or two too close (round midnight too), go nowhere.
+    for times, cap, want in [(["08:00", "18:00"], 1, "max_per_day 1"),
+                             (["08:00", "11:00"], 2, "4 h apart"),
+                             (["23:00", "01:30"], 2, "4 h apart")]:
+        cfg = json.loads(json.dumps(good))
+        o = next(x for x in cfg["outputs"] if x["key"] == feeder["key"])
+        o["feed_times"], o["max_per_day"] = times, cap
+        assert any(want in e for e in contracts.check_config(board, cfg)), times
+    # The device's default mapping makes a feeder with no schedule.
+    d = next(o for o in contracts.default_outputs(board) if o["key"] == feeder["channels"]["motor"])
+    assert d["kind"] == "feeder" and d["channels"] == {"motor": feeder["channels"]["motor"]}

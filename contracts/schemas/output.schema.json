@@ -12,8 +12,8 @@
     "name": { "$ref": "common.schema.json#/$defs/name" },
     "channels": {
       "type": "object",
-      "description": "Role to board channel id. Roles per kind: white {w}; cct {warm, cool}; rgb {r, g, b}; rgbw {r, g, b, w}; rgbcct {r, g, b, warm, cool}; argb {data}; relay {coil}; solenoid {coil}; motion {in}; cycle {press}.",
-      "propertyNames": { "enum": ["w", "warm", "cool", "r", "g", "b", "data", "coil", "in", "press"] },
+      "description": "Role to board channel id. Roles per kind: white {w}; cct {warm, cool}; rgb {r, g, b}; rgbw {r, g, b, w}; rgbcct {r, g, b, warm, cool}; argb {data}; relay {coil}; solenoid {coil}; motion {in}; cycle {press}; feeder {motor}.",
+      "propertyNames": { "enum": ["w", "warm", "cool", "r", "g", "b", "data", "coil", "in", "press", "motor"] },
       "additionalProperties": { "$ref": "common.schema.json#/$defs/key" },
       "minProperties": 1
     },
@@ -25,9 +25,17 @@
     "pixels": { "type": "integer", "minimum": 1, "maximum": 1500, "description": "argb only: pixels in use, at most the channel's pixel count." },
     "power_on": { "enum": ["last", "off", "on"], "default": "last", "description": "State at boot before the server is reached." },
     "max_on_ms": { "type": "integer", "minimum": 50, "maximum": 7200000, "description": "solenoid only: firmware hard limit for a pulse (at most 2 h)." },
-    "modes": { "$ref": "board.schema.json#/$defs/modes", "description": "cycle only: the press channel's modes, set by the device in info so the server and UI need no board lookup. Ignored in config." }
+    "modes": { "$ref": "board.schema.json#/$defs/modes", "description": "cycle only: the press channel's modes, set by the device in info so the server and UI need no board lookup. Ignored in config." },
+    "feed_times": {
+      "type": "array", "maxItems": 4, "uniqueItems": true, "default": [],
+      "items": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+      "description": "feeder only: local times (config tz) at which the device feeds itself. Empty = never. At most max_per_day entries, at least 4 h apart including across midnight; the device rejects the config otherwise. There is no other way to make a feeder feed."
+    },
+    "max_per_day": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "feeder only: most feeds in one local day, counted on the device and kept across reboots. The firmware may cap it lower. Once a feed has happened today, a higher value takes effect tomorrow; a lower one at once." },
+    "slots": { "type": "integer", "minimum": 1, "maximum": 15, "description": "feeder only: the motor channel's food slots, set by the device in info. Ignored in config." }
   },
   "allOf": [
-    { "if": { "properties": { "kind": { "const": "solenoid" } } }, "then": { "required": ["max_on_ms"] } }
+    { "if": { "properties": { "kind": { "const": "solenoid" } } }, "then": { "required": ["max_on_ms"] } },
+    { "if": { "properties": { "kind": { "const": "feeder" } } }, "then": { "properties": { "power_on": false, "max_level": false, "max_on_ms": false } } }
   ]
 }

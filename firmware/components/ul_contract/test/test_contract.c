@@ -90,6 +90,7 @@ static void test_invalid_examples_rejected(void)
     each(EX("invalid/cmd"), dec_cmd, false);
     each(EX("invalid/config"), dec_config, false);
     each(EX("invalid/board"), dec_board, false);
+    each(EX("invalid/state"), dec_state, false);
 }
 
 /* ---------- round trips ---------- */
@@ -120,6 +121,7 @@ static void roundtrip_state(const char *path, const char *name)
     TEST_ASSERT_EQUAL_STRING(a.effect, b.effect);
     TEST_ASSERT_EQUAL_STRING(a.mode, b.mode);
     TEST_ASSERT_EQUAL_STRING(a.at, b.at);
+    TEST_ASSERT_EQUAL_MEMORY(&a.feeder, &b.feeder, sizeof(a.feeder));
     TEST_ASSERT_EQUAL_STRING(a.src, b.src);
     TEST_ASSERT_TRUE(a.seq == b.seq);
     free(enc);
@@ -171,6 +173,69 @@ static void test_config_roundtrip(void)
     free(j);
 }
 
+static void test_feeder_config(void)
+{
+    size_t n;
+    char *j = ut_read(EX("config/fish-tank.json"), &n);
+    static ul_config_t a, b;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_config_decode(j, n, &a, errbuf, sizeof(errbuf)), errbuf);
+    TEST_ASSERT_EQUAL_STRING("PST8PDT,M3.2.0,M11.1.0", a.tz);
+    const ul_output_def_t *f = &a.out[4];
+    TEST_ASSERT_EQUAL(UL_KIND_FEEDER, f->kind);
+    TEST_ASSERT_EQUAL_STRING("feeder", f->ch[UL_ROLE_MOTOR]);
+    TEST_ASSERT_EQUAL_UINT8(1, f->n_feed_times);
+    TEST_ASSERT_EQUAL_UINT16(8 * 60 + 30, f->feed_min[0]);
+    TEST_ASSERT_EQUAL_UINT8(1, f->max_per_day);
+    char *enc = ul_config_encode(&a);
+    ut_emit("config", "fish-tank", enc);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_config_decode(enc, strlen(enc), &b, errbuf, sizeof(errbuf)), errbuf);
+    TEST_ASSERT_EQUAL_MEMORY(&a, &b, sizeof(a));
+    free(enc);
+    free(j);
+    /* Times are checked as HH:MM; a feeder can't take a light's limits. */
+    const char *bad[] = {
+        "{\"v\":1,\"rev\":1,\"tz\":\"UTC0\",\"outputs\":[{\"key\":\"f\",\"kind\":\"feeder\",\"channels\":{\"motor\":\"f\"},\"feed_times\":[\"24:00\"]}]}",
+        "{\"v\":1,\"rev\":1,\"tz\":\"UTC0\",\"outputs\":[{\"key\":\"f\",\"kind\":\"feeder\",\"channels\":{\"motor\":\"f\"},\"feed_times\":[\"08:00\",\"08:00\"]}]}",
+        "{\"v\":1,\"rev\":1,\"tz\":\"UTC0\",\"outputs\":[{\"key\":\"f\",\"kind\":\"feeder\",\"channels\":{\"motor\":\"f\"},\"max_level\":0.5}]}",
+        "{\"v\":1,\"rev\":1,\"tz\":\"bad tz\",\"outputs\":[]}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(-1, ul_config_decode(bad[i], strlen(bad[i]), &a, errbuf, sizeof(errbuf)), bad[i]);
+    }
+}
+
+static void test_feeder_board(void)
+{
+    size_t n;
+    char *j = ut_read(EX("board/fish-tank.json"), &n);
+    static ul_board_desc_t a, b;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, dec_board(j, n, &a, errbuf, sizeof(errbuf)), errbuf);
+    const ul_channel_desc_t *c = &a.ch[4];
+    TEST_ASSERT_EQUAL(UL_CH_FEEDER, c->type);
+    TEST_ASSERT_EQUAL_INT(4, c->gpio);
+    TEST_ASSERT_EQUAL_INT(5, c->dir_gpio);
+    TEST_ASSERT_EQUAL_INT(6, c->en_gpio);
+    TEST_ASSERT_EQUAL_INT(7, c->home_gpio);
+    TEST_ASSERT_EQUAL_UINT8(16, c->microsteps);
+    TEST_ASSERT_EQUAL_UINT8(9, c->slots);
+    TEST_ASSERT_EQUAL_UINT16(20, c->slot_steps);
+    TEST_ASSERT_EQUAL_UINT8(5, c->lug_steps);
+    TEST_ASSERT_EQUAL_UINT8(3, c->shake_steps);
+    TEST_ASSERT_FALSE(c->home_active_low);
+    TEST_ASSERT_FALSE(c->reverse);
+    cJSON *enc = ul_board_to_cjson(&a);
+    char *s = cJSON_PrintUnformatted(enc);
+    ut_emit("board", "fish-tank", s);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, dec_board(s, strlen(s), &b, errbuf, sizeof(errbuf)), errbuf);
+    TEST_ASSERT_EQUAL_MEMORY(&a, &b, sizeof(a));
+    cJSON_Delete(enc);
+    free(s);
+    free(j);
+    const char *odd = "{\"v\":1,\"chip\":\"esp32c6\",\"board\":\"x\",\"channels\":[{\"id\":\"f\",\"type\":\"feeder\","
+                      "\"gpio\":4,\"dir_gpio\":5,\"en_gpio\":6,\"home_gpio\":7,\"microsteps\":12,\"lug_steps\":5}]}";
+    TEST_ASSERT_EQUAL_INT(-1, dec_board(odd, strlen(odd), &b, errbuf, sizeof(errbuf)));
+}
+
 static void test_unknown_fields_ignored_from_server(void)
 {
     const char *set = "{\"on\":true,\"seq\":5,\"future_field\":1}";
@@ -215,6 +280,15 @@ static void test_cmd_fields(void)
     const char *off = "{\"id\":\"abcdefgh\",\"op\":\"sync\",\"out\":\"xmas\",\"at\":\"off\"}";
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_cmd_decode(off, strlen(off), &c, errbuf, sizeof(errbuf)), errbuf);
     TEST_ASSERT_EQUAL_STRING("off", c.at);
+    j = ut_read(EX("cmd/load.json"), &n);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_cmd_decode(j, n, &c, errbuf, sizeof(errbuf)), errbuf);
+    TEST_ASSERT_EQUAL(UL_OP_LOAD, c.op);
+    TEST_ASSERT_EQUAL_STRING("feeder", c.out);
+    free(j);
+    j = ut_read(EX("cmd/clear-fault.json"), &n);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_cmd_decode(j, n, &c, errbuf, sizeof(errbuf)), errbuf);
+    TEST_ASSERT_EQUAL(UL_OP_CLEAR_FAULT, c.op);
+    free(j);
     /* A set can't select "off" as a mode: off is on: false. */
     const char *bad = "{\"on\":true,\"mode\":\"off\",\"seq\":1}";
     ul_state_msg_t m;
@@ -297,6 +371,33 @@ static void test_info_encode(void)
     TEST_ASSERT_NOT_NULL(strstr(enc, "\"caps\":[\"onoff\",\"mode\"]"));
     TEST_ASSERT_NOT_NULL(strstr(enc, "\"modes\":[\"white\",\"color\",\"alternating\"]"));
     free(enc);
+
+    /* A fish tank: lights, relays and a feeder whose output carries its schedule and slots. */
+    j = ut_read(EX("board/fish-tank.json"), &n);
+    root = cJSON_Parse(j);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_board_from_cjson(root, &b, errbuf, sizeof(errbuf)), errbuf);
+    cJSON_Delete(root);
+    free(j);
+    in.chip = UL_CHIP_ESP32C6;
+    in.profile = "c6-lights";
+    ul_mapping_default(&b, &c);
+    enc = ul_info_encode(&in);
+    ut_emit("info", "fish-tank-default", enc);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(enc, "\"kind\":\"feeder\",\"name\":\"Feeder\",\"channels\":{\"motor\":\"feeder\"},"
+                                             "\"caps\":[\"feed\"],\"feed_times\":[],\"max_per_day\":1,\"slots\":9"), enc);
+    free(enc);
+    j = ut_read(EX("config/fish-tank.json"), &n);
+    TEST_ASSERT_EQUAL_INT(0, ul_config_decode(j, n, &c, errbuf, sizeof(errbuf)));
+    free(j);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_mapping_validate(&b, &c, errbuf, sizeof(errbuf)), errbuf);
+    in.config_rev = c.rev;
+    enc = ul_info_encode(&in);
+    ut_emit("info", "fish-tank", enc);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(enc, "\"feed_times\":[\"08:30\"]"), enc);
+    free(enc);
+    in.chip = UL_CHIP_ESP32C3;
+    in.profile = "c3-lights";
+    in.config_rev = 0;
 
     /* Defaults: release_ms 400, one mode "on". */
     const char *min = "{\"v\":1,\"chip\":\"esp32c3\",\"board\":\"x\",\"channels\":[{\"id\":\"s\",\"type\":\"servo\","
@@ -418,6 +519,8 @@ void run_contract_tests(void)
     RUN_TEST(test_state_roundtrip);
     RUN_TEST(test_big_seq_exact);
     RUN_TEST(test_config_roundtrip);
+    RUN_TEST(test_feeder_config);
+    RUN_TEST(test_feeder_board);
     RUN_TEST(test_unknown_fields_ignored_from_server);
     RUN_TEST(test_cmd_fields);
     RUN_TEST(test_info_encode);

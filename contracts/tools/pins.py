@@ -37,6 +37,10 @@ def check_board(board: dict) -> dict:
             errors.append(f"duplicate_id:{ch['id']}")
         ids.add(ch["id"])
         claim(ch["gpio"], ch["id"])
+        if ch["type"] == "feeder":
+            # STEP is gpio; DIR, EN and the PARK switch are pins of the same channel.
+            for k in ("dir_gpio", "en_gpio", "home_gpio"):
+                claim(ch[k], ch["id"])
         if ch["type"] == "pwm":
             pwm += 1
             freqs.add(ch.get("hz", 19000))

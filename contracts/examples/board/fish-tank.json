@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "chip": "esp32c6",
+  "board": "Fish tank",
+  "channels": [
+    { "id": "tank_w", "name": "Tank white", "type": "pwm", "gpio": 0, "hz": 19000 },
+    { "id": "tank_b", "name": "Tank blue", "type": "pwm", "gpio": 1, "hz": 19000 },
+    { "id": "co2", "name": "CO2 solenoid", "type": "switch", "gpio": 2 },
+    { "id": "pump", "name": "Filter pump", "type": "switch", "gpio": 3 },
+    {
+      "id": "feeder",
+      "name": "Feeder",
+      "type": "feeder",
+      "gpio": 4,
+      "dir_gpio": 5,
+      "en_gpio": 6,
+      "home_gpio": 7,
+      "microsteps": 16,
+      "lug_steps": 5,
+      "slots": 9,
+      "slot_steps": 20,
+      "shake_steps": 3
+    }
+  ],
+  "reset_button": { "gpio": 9 }
+}

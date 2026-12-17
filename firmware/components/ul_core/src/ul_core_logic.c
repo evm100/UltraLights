@@ -22,6 +22,7 @@ static void init_def(ul_output_def_t *d, const char *key, ul_kind_t kind)
     d->cct_warm = 2700;
     d->cct_cool = 6500;
     d->max_level = 1.0f;
+    d->max_per_day = 1;
     d->caps = ul_kind_caps(kind);
 }
 
@@ -53,6 +54,11 @@ void ul_mapping_default(const ul_board_desc_t *b, ul_config_t *c)
             init_def(d, ch->id, UL_KIND_CYCLE);
             strcpy(d->ch[UL_ROLE_PRESS], ch->id);
             break;
+        case UL_CH_FEEDER:
+            /* No feed_times: a feeder never feeds until an owner gives it a schedule. */
+            init_def(d, ch->id, UL_KIND_FEEDER);
+            strcpy(d->ch[UL_ROLE_MOTOR], ch->id);
+            break;
         }
         if (ch->name[0]) {
             snprintf(d->name, sizeof(d->name), "%s", ch->name);
@@ -78,6 +84,7 @@ static uint32_t kind_roles(ul_kind_t k)
     case UL_KIND_SOLENOID: return R(COIL);
     case UL_KIND_MOTION: return R(IN);
     case UL_KIND_CYCLE: return R(PRESS);
+    case UL_KIND_FEEDER: return R(MOTOR);
     default: return 0;
     }
 #undef R
@@ -90,6 +97,7 @@ static ul_ch_type_t role_type(ul_role_t r)
     case UL_ROLE_COIL: return UL_CH_SWITCH;
     case UL_ROLE_IN: return UL_CH_MOTION;
     case UL_ROLE_PRESS: return UL_CH_SERVO;
+    case UL_ROLE_MOTOR: return UL_CH_FEEDER;
     default: return UL_CH_PWM;
     }
 }
@@ -144,6 +152,29 @@ int ul_mapping_validate(const ul_board_desc_t *b, ul_config_t *c, char *err, siz
         }
         if (d->kind == UL_KIND_SOLENOID && d->max_on_ms == 0) {
             FAIL("output %s: solenoid needs max_on_ms", d->key);
+        }
+        if (d->kind == UL_KIND_FEEDER) {
+            if (d->max_per_day < 1 || d->max_per_day > UL_FEED_MAX_PER_DAY) {
+                FAIL("output %s: max_per_day must be 1 to %d", d->key, UL_FEED_MAX_PER_DAY);
+            }
+            if (d->n_feed_times > d->max_per_day) {
+                FAIL("output %s: %u feed_times but max_per_day %u", d->key, d->n_feed_times, d->max_per_day);
+            }
+            /* Every pair at least UL_FEED_MIN_GAP_MIN apart, the short way round midnight. */
+            for (int a = 0; a < d->n_feed_times; a++) {
+                for (int b = a + 1; b < d->n_feed_times; b++) {
+                    int gap = d->feed_min[a] > d->feed_min[b] ? d->feed_min[a] - d->feed_min[b]
+                                                              : d->feed_min[b] - d->feed_min[a];
+                    if (gap > 720) {
+                        gap = 1440 - gap;
+                    }
+                    if (gap < UL_FEED_MIN_GAP_MIN) {
+                        FAIL("output %s: feed times must be at least %d h apart", d->key, UL_FEED_MIN_GAP_MIN / 60);
+                    }
+                }
+            }
+        } else if (d->n_feed_times) {
+            FAIL("output %s: only a feeder has feed_times", d->key);
         }
         /* Phase 1 drivers render solid colors only. */
         d->caps = ul_kind_caps(d->kind) & ~(uint32_t)UL_CAP_EFFECT;

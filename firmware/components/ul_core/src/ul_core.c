@@ -32,6 +32,9 @@ typedef struct {
     bool busy;                    /* a press is running */
     int at;                       /* where the appliance is: 0 = off, i = modes[i-1] */
     char mode[UL_KEY_SZ];         /* selected mode, as last saved */
+    /* feeder: last report from the driver */
+    ul_feeder_state_t feeder;
+    bool moving;
 } chan_t;
 
 typedef struct {
@@ -178,6 +181,7 @@ static const ul_channel_desc_t *press_desc(int idx)
 }
 
 static void save_cycles(void);
+static void feeder_fill(int idx);
 
 /* One press toward the target if none is running. Called with the lock held. */
 static void cycle_step(int idx)
@@ -205,6 +209,7 @@ static void init_out_state(int idx)
     const ul_channel_desc_t *pd = press_desc(idx);
     if (!pd) {
         ul_state_init(&s_rt[idx].st, d);
+        feeder_fill(idx);
         return;
     }
     ul_cycle_init(&s_rt[idx].st, d, pd);
@@ -255,6 +260,83 @@ void ul_core_press_done(const char *channel_id, bool ok)
     }
 }
 
+/* ---------- feeder outputs: the driver schedules itself ---------- */
+
+static int out_for_chan(int ci, ul_role_t role)
+{
+    for (int i = 0; i < s_cfg.n; i++) {
+        if (s_rt[i].ch[role] == ci) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Copy the driver's last report into a feeder output's state. Called with the lock held. */
+static void feeder_fill(int idx)
+{
+    int ci = s_cfg.out[idx].kind == UL_KIND_FEEDER ? s_rt[idx].ch[UL_ROLE_MOTOR] : -1;
+    if (ci < 0) {
+        return;
+    }
+    ul_state_msg_t *c = &s_rt[idx].st.cur;
+    c->on = s_chans[ci].moving;
+    c->feeder = s_chans[ci].feeder;
+    c->fields |= UL_F_FEEDER;
+    snprintf(c->src, sizeof(c->src), "device");
+}
+
+/* Tell every feeder channel which output (if any) uses it now. Called with the lock held. */
+static void feeder_setup_all(void)
+{
+    for (int ci = 0; ci < s_nchan; ci++) {
+        chan_t *c = &s_chans[ci];
+        if (c->type != UL_CH_FEEDER || !c->ops->feeder_setup) {
+            continue;
+        }
+        int idx = out_for_chan(ci, UL_ROLE_MOTOR);
+        c->ops->feeder_setup(c->ctx, idx >= 0 ? &s_cfg.out[idx] : NULL, s_cfg.tz);
+    }
+}
+
+void ul_core_feeder_report(const char *channel_id, const ul_feeder_state_t *st, bool moving)
+{
+    LOCK();
+    int ci = find_chan(channel_id);
+    if (ci < 0) {
+        UNLOCK();
+        return;
+    }
+    s_chans[ci].feeder = *st;
+    s_chans[ci].moving = moving;
+    int idx = out_for_chan(ci, UL_ROLE_MOTOR);
+    if (idx >= 0) {
+        feeder_fill(idx);
+    }
+    UNLOCK();
+    if (idx >= 0) {
+        post_state(idx);
+    }
+}
+
+const char *ul_core_feeder_cmd(const char *key, ul_op_t op)
+{
+    LOCK();
+    int idx = ul_core_find_output(key);
+    if (idx < 0 || s_cfg.out[idx].kind != UL_KIND_FEEDER) {
+        UNLOCK();
+        return idx < 0 ? "no_such_output" : "not_a_feeder";
+    }
+    int ci = s_rt[idx].ch[UL_ROLE_MOTOR];
+    const chan_t *c = ci >= 0 ? &s_chans[ci] : NULL;
+    UNLOCK();
+    /* The driver takes its own lock and may read the switch: don't hold ul_core's. */
+    if (!c || !c->ops->feeder_cmd) {
+        return "channel_unavailable";
+    }
+    return c->ops->feeder_cmd(c->ctx, op);
+}
+
 /* ---------- driving outputs ---------- */
 
 static void drive(int idx, const ul_state_msg_t *target, uint32_t fade_ms)
@@ -264,6 +346,10 @@ static void drive(int idx, const ul_state_msg_t *target, uint32_t fade_ms)
     if (d->kind == UL_KIND_CYCLE) {
         rt->shown = *target;
         cycle_step(idx); /* the target is already in rt->st.cur */
+        return;
+    }
+    if (d->kind == UL_KIND_FEEDER) {
+        rt->shown = *target; /* nothing to drive: a feeder only ever moves on its own schedule */
         return;
     }
     int n = 1;
@@ -333,7 +419,7 @@ static void save_states(void *arg)
         memset(&rec[i], 0, sizeof(rec[i]));
         memcpy(rec[i].key, s_cfg.out[i].key, sizeof(rec[i].key));
         rec[i].kind = (uint8_t)s_cfg.out[i].kind;
-        rec[i].on = s_cfg.out[i].kind == UL_KIND_SOLENOID ? 0 : c->on;
+        rec[i].on = s_cfg.out[i].kind == UL_KIND_SOLENOID || s_cfg.out[i].kind == UL_KIND_FEEDER ? 0 : c->on;
         rec[i].level = c->level;
         rec[i].cct = c->cct;
         memcpy(rec[i].color, c->color, 3);
@@ -462,6 +548,7 @@ static void restore_states(void)
             c->on = true;
         }
         snprintf(c->src, sizeof(c->src), "device");
+        feeder_fill(i); /* on = moving, from the driver, never from saved state */
     }
 }
 
@@ -553,8 +640,9 @@ static void identify_tick(void *arg)
             continue;
         }
         ul_kind_t k = s_cfg.out[i].kind;
-        if (k == UL_KIND_RELAY || k == UL_KIND_SOLENOID || k == UL_KIND_MOTION || k == UL_KIND_CYCLE) {
-            continue; /* identify blinks lights only: never cycle relays, valves or servos */
+        if (k == UL_KIND_RELAY || k == UL_KIND_SOLENOID || k == UL_KIND_MOTION || k == UL_KIND_CYCLE ||
+            k == UL_KIND_FEEDER) {
+            continue; /* identify blinks lights only: never cycle relays, valves, servos or feeders */
         }
         if (done) {
             drive(i, &s_rt[i].st.cur, 0);
@@ -646,9 +734,9 @@ esp_err_t ul_core_apply(const char *key, const ul_state_msg_t *msg, bool live)
         return ESP_ERR_NOT_FOUND;
     }
     const ul_output_def_t *d = &s_cfg.out[idx];
-    if (d->kind == UL_KIND_SOLENOID || d->kind == UL_KIND_MOTION) {
+    if (d->kind == UL_KIND_SOLENOID || d->kind == UL_KIND_MOTION || d->kind == UL_KIND_FEEDER) {
         UNLOCK();
-        return ESP_ERR_NOT_SUPPORTED; /* solenoids only pulse; motion is an input */
+        return ESP_ERR_NOT_SUPPORTED; /* solenoids only pulse; motion is an input; feeders feed on their own schedule */
     }
     const ul_channel_desc_t *pd = press_desc(idx);
     int applied = pd ? ul_cycle_apply(&s_rt[idx].st, d, pd, msg, live) : ul_state_apply(&s_rt[idx].st, d, msg, live);
@@ -730,7 +818,9 @@ esp_err_t ul_core_apply_config(const char *json, size_t len)
             chan_off(ci);
         }
     }
+    feeder_setup_all();
     for (int i = 0; i < s_cfg.n; i++) {
+        feeder_fill(i);
         drive(i, &s_rt[i].st.cur, 0);
     }
     save_config();
@@ -893,6 +983,7 @@ esp_err_t ul_core_boot(void)
         for (int i = 0; i < s_cfg.n; i++) {
             bind_channels(i);
         }
+        feeder_setup_all();
         restore_states();
         for (int i = 0; i < s_cfg.n; i++) {
             drive(i, &s_rt[i].st.cur, s_cfg.out[i].kind == UL_KIND_RELAY ? 0 : 300);

@@ -1,0 +1,6 @@
+{ "_expect": { "errors": ["pin_conflict:5", "unusable_pin:12"], "warnings": ["caution_pin:8"] },
+  "v": 1, "chip": "esp32c3", "board": "Feeder pins are checked too",
+  "channels": [
+    { "id": "light", "type": "pwm", "gpio": 5 },
+    { "id": "feeder", "type": "feeder", "gpio": 4, "dir_gpio": 5, "en_gpio": 8, "home_gpio": 12, "microsteps": 16, "lug_steps": 5 } ],
+  "reset_button": { "gpio": 9 } }

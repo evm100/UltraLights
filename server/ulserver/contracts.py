@@ -102,11 +102,13 @@ ROLES_BY_KIND: dict[str, set[str]] = {
     "solenoid": {"coil"},
     "motion": {"in"},
     "cycle": {"press"},
+    "feeder": {"motor"},
 }
 
 CHANNEL_TYPE_FOR_ROLE = {
     "w": "pwm", "warm": "pwm", "cool": "pwm", "r": "pwm", "g": "pwm", "b": "pwm",
     "data": "argb", "coil": "switch", "in": "motion", "press": "servo",
+    "motor": "feeder",
 }
 
 CAPS_BY_KIND: dict[str, list[str]] = {
@@ -120,10 +122,11 @@ CAPS_BY_KIND: dict[str, list[str]] = {
     "solenoid": ["pulse"],
     "motion": ["motion"],
     "cycle": ["onoff", "mode"],
+    "feeder": ["feed"],  # never set: the node feeds on its own schedule
 }
 
-DEFAULT_KIND_FOR_TYPE = {"pwm": "white", "argb": "argb", "switch": "relay", "motion": "motion", "servo": "cycle"}
-DEFAULT_ROLE_FOR_TYPE = {"pwm": "w", "argb": "data", "switch": "coil", "motion": "in", "servo": "press"}
+DEFAULT_KIND_FOR_TYPE = {"pwm": "white", "argb": "argb", "switch": "relay", "motion": "motion", "servo": "cycle", "feeder": "feeder"}
+DEFAULT_ROLE_FOR_TYPE = {"pwm": "w", "argb": "data", "switch": "coil", "motion": "in", "servo": "press", "feeder": "motor"}
 DEFAULT_MODES = ["on"]  # board.schema.json servo channel default
 
 
@@ -165,6 +168,27 @@ def check_config(board: dict, config: dict) -> list[str]:
             c = channels.get(o["channels"].get("data", ""))
             if c and o["pixels"] > c.get("pixels", 0):
                 errors.append(f"output {k}: pixels {o['pixels']} > channel's {c.get('pixels')}")
+        errors += _feeder_errors(o)
+    return errors
+
+
+FEED_MIN_GAP_MIN = 240  # as ul_core_logic.c: feed times at least 4 h apart, round midnight too
+
+
+def _feeder_errors(o: dict) -> list[str]:
+    """The firmware's feeder checks (ul_core_logic.c), so a config it would refuse never goes out."""
+    k, times = o["key"], o.get("feed_times", [])
+    if o["kind"] != "feeder":
+        return [f"output {k}: feed_times only on a feeder"] if times else []
+    errors = []
+    if len(times) > o.get("max_per_day", 1):
+        errors.append(f"output {k}: {len(times)} feed times but max_per_day {o.get('max_per_day', 1)}")
+    mins = sorted(int(t[:2]) * 60 + int(t[3:]) for t in times)
+    for i, a in enumerate(mins):
+        for b in mins[i + 1:]:
+            if min(b - a, 1440 - (b - a)) < FEED_MIN_GAP_MIN:
+                errors.append(f"output {k}: feed times less than {FEED_MIN_GAP_MIN // 60} h apart")
+                return errors
     return errors
 
 

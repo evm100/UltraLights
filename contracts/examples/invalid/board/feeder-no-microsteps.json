@@ -1,0 +1,1 @@
+{ "v": 1, "chip": "esp32c6", "board": "x", "channels": [ { "id": "feeder", "type": "feeder", "gpio": 4, "dir_gpio": 5, "en_gpio": 6, "home_gpio": 7, "lug_steps": 5 } ] }

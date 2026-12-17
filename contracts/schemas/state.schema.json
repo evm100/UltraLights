@@ -17,6 +17,18 @@
     "motion": { "type": "boolean", "description": "motion only." },
     "mode": { "$ref": "set.schema.json#/$defs/mode", "description": "cycle only: the selected mode, kept while off." },
     "at": { "oneOf": [{ "const": "off" }, { "$ref": "set.schema.json#/$defs/mode" }], "description": "cycle only: where the device believes the appliance is now (it counts presses). While it differs from the target (on ? mode : off) the servo is still pressing." },
+    "feeder": {
+      "type": "object", "additionalProperties": false, "required": ["left", "today", "max_today"],
+      "description": "feeder only. on is true while the rotor moves (a feed or a return to PARK).",
+      "properties": {
+        "left": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Loaded slots not yet fed since the last load." },
+        "today": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Feeds started today (local day). An interrupted feed counts." },
+        "max_today": { "type": "integer", "minimum": 0, "maximum": 4, "description": "The cap in force today." },
+        "last": { "type": "integer", "minimum": 0, "description": "Unix time the last feed started. Absent if never." },
+        "fault": { "enum": ["not_at_park", "switch_stuck", "park_not_found", "lost_steps", "motor", "storage"], "description": "Latched: the feeder refuses to move forward until clear_fault. Absent when none." },
+        "skip": { "enum": ["empty", "fault", "day_cap", "too_soon", "busy"], "description": "Why the most recent due feed did not run. Absent once one runs." }
+      }
+    },
     "src": { "$ref": "common.schema.json#/$defs/src" },
     "seq": { "$ref": "common.schema.json#/$defs/seq" }
   }

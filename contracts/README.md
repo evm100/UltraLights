@@ -63,7 +63,7 @@ Broker ACL: a device may write only its own `info`, `status`, `state/+`, `evt` a
 
 ### Default mapping
 
-With no retained `config`, the device builds one output per channel, keyed by the channel id: `pwm` becomes `white`, `argb` becomes `argb`, `switch` becomes `relay`, `motion` becomes `motion`, `servo` becomes `cycle`. A fresh node is therefore controllable before anyone configures it.
+With no retained `config`, the device builds one output per channel, keyed by the channel id: `pwm` becomes `white`, `argb` becomes `argb`, `switch` becomes `relay`, `motion` becomes `motion`, `servo` becomes `cycle`, `feeder` becomes a `feeder` with no feed times (so it never feeds). A fresh node is therefore controllable before anyone configures it.
 
 ### Cycle outputs (a servo pressing an appliance's button)
 
@@ -72,6 +72,16 @@ Some lights have their own controller that steps through modes on a button press
 - `set` carries `on` and `mode`. `mode` is kept while off, so `{"on": true}` alone returns to the last mode (the tile power button relies on this). The device works out how many presses get it from where the appliance is to `on ? mode : off`, always forward, and does them one after another. A press is always complete: press angle, hold, back to rest, settle. A new `set` mid-sequence re-plans after the running press.
 - `state` adds `at`: where the device believes the appliance is. It counts presses and saves the count to flash after each one. While `at` differs from the target, the servo is still pressing. `info` lists the output's `modes`, so the server and UI don't need the board.
 - The count is open loop. If someone uses the appliance's own button, `cmd` `sync` tells the device what the appliance is really showing. It takes that as both position and target without pressing, and the server then publishes a matching retained `set`, so a reconnect can't press it back.
+
+### Feeder outputs (a revolver fish feeder on a stepper)
+
+Overfeeding can kill an aquarium, so a feeder is not controlled like other outputs. The node feeds on its own schedule and nothing else can make it feed.
+
+- Board: a `feeder` channel has the STEP pin as `gpio`, plus `dir_gpio`, `en_gpio` (active low) and `home_gpio` (the PARK switch), `microsteps` (to match the driver's MS pins), `slots`, `slot_steps` and `lug_steps` (full steps the PARK lug holds the switch; at most 7, measured at bring-up) and `shake_steps`.
+- Config: the `feeder` output (role `motor`, cap `feed`) carries `feed_times` (up to 4 `"HH:MM"` local times, at least 4 h apart, counted round midnight too) and `max_per_day` (1 to 4, at least as many as there are times). Feed times need the config's top-level `tz` (POSIX, e.g. `PST8PDT,M3.2.0,M11.1.0`). A feeder can't have `power_on`, `max_level` or `max_on_ms`.
+- No `set`, scene, room toggle or schedule can feed: the device refuses `set` for a feeder, it is not a light (grants and room toggles skip it), and there is no feed command. The only commands are `load` (the rotor was refilled; the device must be at PARK) and `clear_fault` (a person looked; the device then finds PARK, never feeding).
+- The device keeps today's count in flash and writes it before the rotor moves. It never feeds more than today's cap: changing the schedule or raising `max_per_day` after a feed takes effect tomorrow (lowering it applies at once). The firmware has its own ceiling and minimum gap (Kconfig, default 2 a day, 4 h apart) that no config can exceed. If the clock goes backwards or isn't set, it doesn't feed. A missed feed time is tried for 30 minutes and then skipped, never made up.
+- `state` adds `feeder`: `left` (loaded slots), `today`, `max_today`, `last` (Unix time), `fault` when one is latched and `skip` when the last due feed didn't run (`empty`, `fault`, `day_cap`, `too_soon`, `busy`). `on` is true only while the rotor moves. A fault (`not_at_park`, `switch_stuck`, `park_not_found`, `lost_steps`, `motor`, `storage`) stops all feeding until `clear_fault`.
 
 ## Bridges
 

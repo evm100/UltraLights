@@ -41,6 +41,12 @@ export function checkBoard(board) {
       pwm += 1;
       freqs.add(SERVO_HZ);
     } else if (ch.type === "argb") argb += 1;
+    else if (ch.type === "feeder") {
+      // STEP is gpio; DIR, EN and the PARK switch are pins too.
+      claim(ch.dir_gpio, ch.id);
+      claim(ch.en_gpio, ch.id);
+      claim(ch.home_gpio, ch.id);
+    }
   }
   if (board.reset_button) claim(board.reset_button.gpio, "reset_button", true);
   else warnings.add("no_reset_button:");

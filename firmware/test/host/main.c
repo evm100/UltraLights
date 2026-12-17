@@ -6,6 +6,7 @@ void tearDown(void) {}
 void run_contract_tests(void);
 void run_board_tests(void);
 void run_core_tests(void);
+void run_feeder_tests(void);
 
 int main(void)
 {
@@ -13,5 +14,6 @@ int main(void)
     run_contract_tests();
     run_board_tests();
     run_core_tests();
+    run_feeder_tests();
     return UNITY_END();
 }

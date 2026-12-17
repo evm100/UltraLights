@@ -35,7 +35,7 @@
       "properties": {
         "id": { "$ref": "common.schema.json#/$defs/key" },
         "name": { "$ref": "common.schema.json#/$defs/name" },
-        "type": { "enum": ["pwm", "argb", "switch", "motion", "servo"] },
+        "type": { "enum": ["pwm", "argb", "switch", "motion", "servo", "feeder"] },
         "gpio": { "$ref": "common.schema.json#/$defs/gpio" }
       },
       "oneOf": [
@@ -72,6 +72,23 @@
             "hold_ms": { "type": "integer", "minimum": 20, "maximum": 5000, "description": "Time from leaving rest to starting back, travel included." },
             "release_ms": { "type": "integer", "minimum": 50, "maximum": 5000, "default": 400, "description": "Time to get back to rest and let the appliance register the press before the next one." },
             "modes": { "$ref": "#/$defs/modes", "default": ["on"] }
+          }, "additionalProperties": false },
+        { "required": ["dir_gpio", "en_gpio", "home_gpio", "microsteps", "lug_steps"],
+          "description": "A revolver fish feeder: a stepper on a STEP/DIR/EN driver (TMC2209) turns a rotor of slots + 1 positions over a dump hole, and a switch is pressed only at PARK (the position with a solid floor). gpio is STEP. Every resting position is a whole number of full steps. The rotor rests at PARK; a feed goes forward to the next loaded slot and comes back, and recovery only ever moves backward. Every value here describes the attached hardware: a wrong microsteps value moves the rotor the wrong distance, so check it at bring-up.",
+          "properties": {
+            "type": { "const": "feeder" },
+            "id": true, "name": true,
+            "gpio": { "description": "Driver STEP input." },
+            "dir_gpio": { "$ref": "common.schema.json#/$defs/gpio", "description": "Driver DIR input." },
+            "en_gpio": { "$ref": "common.schema.json#/$defs/gpio", "description": "Driver EN input, active low. Driven high (motor off) at boot and between feeds; fit an external pull-up so the driver stays off before the firmware runs." },
+            "home_gpio": { "$ref": "common.schema.json#/$defs/gpio", "description": "PARK switch, read with the internal pull-up. Wire the NC contact to GND so pressed reads high and a broken wire reads as stuck pressed, which the at-slot check catches." },
+            "home_active_low": { "type": "boolean", "default": false, "description": "true if pressed reads low (NO contact to GND)." },
+            "reverse": { "type": "boolean", "default": false, "description": "Swap DIR so forward brings slot 1 over the hole after PARK." },
+            "microsteps": { "enum": [1, 2, 4, 8, 16, 32, 64], "description": "Microsteps per full step as set on the driver (TMC2209 MS1/MS2: open = 8)." },
+            "slots": { "type": "integer", "minimum": 1, "maximum": 15, "default": 9, "description": "Food slots; the rotor has slots + 1 positions with PARK." },
+            "slot_steps": { "type": "integer", "minimum": 4, "maximum": 400, "default": 20, "description": "Full steps from one position to the next." },
+            "lug_steps": { "type": "integer", "minimum": 1, "maximum": 7, "description": "Full steps the switch reads pressed while crossing the PARK lug, measured at bring-up. PARK is the middle of the lug. Before each feed the firmware re-centres by probing forward at most lug_steps / 2 + 2 steps, so 7 (5 steps, 9 degrees) is the most the reference rotor's 9.9 degree margin allows." },
+            "shake_steps": { "type": "integer", "minimum": 0, "maximum": 4, "default": 3, "description": "Shake amplitude in full steps at a slot. The forward swing must stay well short of exposing the next slot (about 9.9 degrees on the reference rotor, so 3 steps = 5.4 degrees keeps a 3 degree margin). 0 = no shake." }
           }, "additionalProperties": false }
       ]
     },

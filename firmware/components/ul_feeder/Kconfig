@@ -1,0 +1,114 @@
+menu "UltraLights: revolver fish feeder (ul_feeder)"
+    config UL_FEEDER_ENABLE
+        bool "Drive feeder channels (stepper revolver feeder with a PARK switch)"
+        default y
+        help
+            A feeder channel is a stepper on a STEP/DIR/EN driver (TMC2209)
+            turning a revolver of food slots over a dump hole, with a switch
+            pressed only at PARK. The node keeps the feeder's schedule itself
+            and enforces the daily cap and minimum gap; nothing else can make
+            it feed. Costs nothing on boards without a feeder channel.
+
+    menu "Safety limits"
+        depends on UL_FEEDER_ENABLE
+
+        config UL_FEEDER_MAX_PER_DAY
+            int "Most feeds per local day, whatever the config asks for"
+            range 1 4
+            default 2
+            help
+                Ceiling on the owner's max_per_day. Counted on the device and
+                kept across reboots and schedule changes.
+
+        config UL_FEEDER_MIN_GAP_MIN
+            int "Minimum minutes between two feeds"
+            range 240 1440
+            default 240
+            help
+                A feed never starts sooner than this after the previous one
+                started, including across midnight and after the clock moves.
+                The contract's floor is 4 hours; this can only be stricter.
+
+        config UL_FEEDER_GRACE_MIN
+            int "Minutes a due feed may still start late"
+            range 1 59
+            default 30
+            help
+                After a reboot or while the clock was unknown, a feed time that
+                passed less than this long ago still runs (if the cap and gap
+                allow). Older ones are skipped: a missed meal is safe.
+    endmenu
+
+    menu "Motion"
+        depends on UL_FEEDER_ENABLE
+
+        config UL_FEEDER_FEED_SPEED
+            int "Travel speed to the slot (full steps/s)"
+            range 5 400
+            default 50
+            help
+                50 full steps/s is one revolution in 4 s: slow and quiet.
+
+        config UL_FEEDER_RETURN_SPEED
+            int "Return speed to PARK, watching the switch (full steps/s)"
+            range 5 200
+            default 40
+
+        config UL_FEEDER_PROBE_SPEED
+            int "Single-step speed while finding the PARK edges (full steps/s)"
+            range 2 100
+            default 20
+
+        config UL_FEEDER_START_SPEED
+            int "Start and stop speed (full steps/s)"
+            range 2 100
+            default 10
+
+        config UL_FEEDER_ACCEL
+            int "Acceleration for travel (full steps/s^2)"
+            range 10 5000
+            default 100
+
+        config UL_FEEDER_SHAKE_CYCLES
+            int "Shake cycles at the slot"
+            range 0 20
+            default 6
+            help
+                Each cycle: forward shake_steps, back twice that, forward again.
+                The amplitude comes from the board (shake_steps). Raise cycles
+                before amplitude.
+
+        config UL_FEEDER_SHAKE_SPEED
+            int "Shake top speed (full steps/s)"
+            range 20 1000
+            default 300
+
+        config UL_FEEDER_SHAKE_ACCEL
+            int "Shake acceleration (full steps/s^2)"
+            range 100 50000
+            default 6000
+            help
+                The jerk is what knocks pellets loose.
+
+        config UL_FEEDER_DWELL_BEFORE_MS
+            int "Wait at the slot before shaking (ms)"
+            range 0 10000
+            default 1500
+
+        config UL_FEEDER_DWELL_AFTER_MS
+            int "Wait after shaking (ms)"
+            range 0 10000
+            default 500
+    endmenu
+
+    config UL_FEEDER_BRINGUP
+        bool "Bring-up console commands (serial only)"
+        depends on UL_FEEDER_ENABLE
+        default n
+        help
+            Adds feeder commands to a serial console: switch readout, jog,
+            lug measurement, homing and a test feed that skips the schedule,
+            daily cap and gap (never the mechanical checks). Only reachable
+            over the USB/UART cable, never over the network. For bench
+            bring-up with an empty rotor; leave off in normal images.
+endmenu

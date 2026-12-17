@@ -249,6 +249,12 @@ static void handle_cmd(const char *payload, int len)
                            : r == ESP_ERR_INVALID_ARG ? "no_such_mode" : "failed",
                            NULL, -1);
         break;
+    case UL_OP_LOAD:
+    case UL_OP_CLEAR_FAULT: {
+        const char *e = ul_core_feeder_cmd(c->out, c->op);
+        ul_mqtt_cmd_result(c->id, e == NULL, e, NULL, -1);
+        break;
+    }
     default:
         if (s_handlers[c->op]) {
             r = s_handlers[c->op](c);

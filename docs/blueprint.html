@@ -622,6 +622,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
                 <tr><td>Relay</td><td>GPIO + driver</td><td class="num">1</td><td><code>onoff</code></td><td>Configurable per output</td></tr>
                 <tr><td>Solenoid <span class="tag new">new</span></td><td>GPIO + driver</td><td class="num">1</td><td><code>pulse</code> (with max on-time)</td><td>Always off</td></tr>
                 <tr><td>Button cycler <span class="tag new">new</span></td><td>Servo on LEDC (50 Hz)</td><td class="num">1</td><td><code>onoff</code> <code>mode</code></td><td>Never left pressed; keeps its press count across reboots</td></tr>
+                <tr><td>Fish feeder <span class="tag new">new</span></td><td>Stepper (STEP/DIR/EN) + PARK switch</td><td class="num">1</td><td><code>feed</code> (no <code>set</code>; the node's own schedule)</td><td>Never feeds on boot, command or toggle; at most today's cap</td></tr>
                 <tr><td>Motion sensor <span class="tag new">input</span></td><td>GPIO (PIR) or I2C</td><td class="num">1</td><td><code>motion</code></td><td>Reports nothing until stable after boot</td></tr>
                 <tr><td>Power monitor <span class="tag new">input</span></td><td>INA226 on I2C</td><td class="num">1 per board</td><td><code>power</code> (bus volts, amps, per-output estimates)</td><td>Overcurrent alert turns outputs off</td></tr>
               </tbody>
@@ -629,6 +630,14 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
           </div>
           <div class="callout"><b>RGBW is worth it.</b> RGB strips make a poor, tinted white. Six identical low-side MOSFET channels on the PCB cover every PWM row above, and with the optional flyback diode fitted, any of them can drive a relay or solenoid coil. Which channels form which output is a setting, not a different board (see <a href="#board">Board and population</a>). Solenoids differ from relays because many can't stay energized, so they get <code>pulse</code> rather than <code>onoff</code>. The firmware enforces a maximum on-time, and a hardware timeout on the PCB would make sure a crash can't leave a valve open.</div>
           <div class="callout"><b>Button cyclers.</b> For lights whose sealed controller steps through modes on a button press (white, color, alternating, off), a servo presses the button. The <code>servo</code> channel in the board descriptor holds the press and rest angles, the hold and release times, and the modes in button order, because the cycle is a property of the attached hardware, like a strip's pixel count. The <code>cycle</code> output shows one button per mode. The node counts presses and steps forward until the lights get there, one complete press at a time. It remembers the last mode while off, so the tile's power button returns to it. Servos share LEDC with PWM: each takes a channel, and they share one 50 Hz timer, so the pin rules count them as PWM. Because the count is open loop, a <code>sync</code> command corrects it when someone uses the lights' own button (see <code>contracts/README.md</code>).</div>
+          <div class="callout" id="feeder"><b>Fish feeder: overfeeding is the hazard.</b> A revolver of pellet slots turns over a drop hole on a stepper, homed by a switch on a lug at PARK. Too much food can kill a tank, so the feeder breaks the usual model on purpose:
+            <ul>
+              <li><b>The node schedules itself.</b> Feed times, <code>max_per_day</code> and the time zone sit in the node's retained config. No <code>set</code>, scene, room toggle or server schedule can feed, and there is no feed command. A server bug or a stray tap can't overfeed, and feeding goes on during a server outage.</li>
+              <li><b>A daily count in flash, written before the rotor moves.</b> Changing the schedule or raising the cap after today's feed takes effect tomorrow. The firmware adds its own ceiling and minimum gap that no config can raise. With the clock unset or set backwards, it doesn't feed. A missed time is skipped after 30 minutes, never made up.</li>
+              <li><b>Motion never sweeps a loaded slot over the hole.</b> Before each feed the node checks PARK and that the switch toggles. The return trip seeks the switch, so a lost step stops it short and never carries it past. If the switch is still pressed at the slot, the rotor never left: it stops there rather than reverse over the loaded slots. Recovery after a power cut searches backward only as far as the last slot fed. Any doubt latches a fault that stops feeding until a person sends <code>clear_fault</code>.</li>
+              <li><b>Not a light.</b> The feeder isn't in the light kinds, so room toggles and grants leave it alone. Bench commands (jog, measure, test feed) are on the serial console only, in a bring-up build.</li>
+            </ul>
+            The pure rules (day roll, caps, gaps, due times, recovery bounds) live in <code>ul_feeder_logic.c</code> and are host-tested, including a randomized run over thousands of days of schedule changes, reboots and clock jumps.</div>
         </div>
 
         <div class="sub" id="contract">
@@ -746,7 +755,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
             <div class="layer-arrow">↓ use the device model, never a driver directly</div>
             <div class="layer"><div class="lname"><b>Core</b><span>the device model</span></div><div class="mods"><span class="mod core">ul_core</span><span class="mod core">ul_board</span></div></div>
             <div class="layer-arrow">↑ register channels and inputs with the core</div>
-            <div class="layer"><div class="lname"><b>Drivers</b><span>hardware</span></div><div class="mods"><span class="mod">ul_pwm</span><span class="mod">ul_argb</span><span class="mod">ul_switch</span><span class="mod">ul_servo</span><span class="mod">ul_power</span><span class="mod">ul_status</span><span class="mod later">ul_motion</span><span class="mod later">ul_stepper</span></div></div>
+            <div class="layer"><div class="lname"><b>Drivers</b><span>hardware</span></div><div class="mods"><span class="mod">ul_pwm</span><span class="mod">ul_argb</span><span class="mod">ul_switch</span><span class="mod">ul_servo</span><span class="mod">ul_feeder</span><span class="mod">ul_power</span><span class="mod">ul_status</span><span class="mod later">ul_motion</span><span class="mod later">ul_stepper</span></div></div>
           </div>
           <p class="figcap">Dashed components come in later phases.</p>
           <details class="more"><summary>Component rules</summary>
@@ -773,6 +782,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
     ├── ul_argb/            RMT strip driver, RGB and RGBW pixels
     ├── ul_switch/          relays, solenoid pulses with limits
     ├── ul_servo/           servo that presses an appliance's own button
+    ├── ul_feeder/          fish feeder: stepper, PARK switch, own schedule and daily cap
     ├── ul_power/           INA226, per-channel estimates
     ├── ul_status/          status LED patterns
     ├── ul_wifi/            Wi-Fi and time sync
@@ -1516,6 +1526,8 @@ docs/        this blueprint, decisions</code></pre>
               <tr><td>Server host operating system?</td><td>What <code>install.sh</code> targets</td><td>Ubuntu Server 26.04 LTS</td><td><span class="tag keep">Decided</span></td></tr>
               <tr><td>Four v5 configs target the original ESP32. Are any still in service?</td><td>A third chip to support</td><td>No. Those nodes are rebuilt on C3; only C3 and C6 are supported</td><td><span class="tag keep">Decided</span></td></tr>
               <tr><td>Stepper header and 4-layer stackup?</td><td>Pin budget, cost, ground plane under the buck</td><td>Liked, not decided</td><td><span class="tag rework">Open</span></td></tr>
+              <tr><td>Fish feeder schedule: on the node or the server?</td><td>Overfeeding can kill a tank</td><td>On the node, with a daily count in flash and firmware limits no config can raise (see <a href="#feeder">Fish feeder</a>)</td><td><span class="tag keep">Decided</span></td></tr>
+              <tr><td>An aquarium (or appliance) panel beside rooms?</td><td>Feeders, CO2, pumps and valves aren't lights and need their own view: feed log, slots left, faults, schedules</td><td>Leaning: a per-device panel drawn from caps, starting with the feeder; not decided</td><td><span class="tag rework">Open</span></td></tr>
               <tr><td>Commit the <code>research/</code> screenshots (34 MB)?</td><td>Repo size forever</td><td>Keep one or two references in the repo, the rest outside it</td><td><span class="tag rework">Open</span></td></tr>
             </tbody>
           </table>

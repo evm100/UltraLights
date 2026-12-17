@@ -1,0 +1,6 @@
+{ "v": 1, "rev": 4, "tz": "PST8PDT,M3.2.0,M11.1.0", "outputs": [
+  { "key": "tank", "kind": "white", "name": "Tank light", "channels": { "w": "tank_w" }, "max_level": 0.8 },
+  { "key": "tank_blue", "kind": "white", "name": "Moonlight", "channels": { "w": "tank_b" } },
+  { "key": "co2", "kind": "relay", "name": "CO2", "channels": { "coil": "co2" }, "power_on": "off" },
+  { "key": "pump", "kind": "relay", "name": "Filter pump", "channels": { "coil": "pump" }, "power_on": "on" },
+  { "key": "feeder", "kind": "feeder", "name": "Feeder", "channels": { "motor": "feeder" }, "feed_times": ["08:30"], "max_per_day": 1 } ] }

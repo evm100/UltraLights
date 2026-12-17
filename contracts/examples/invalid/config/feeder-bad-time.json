@@ -1,0 +1,1 @@
+{ "v": 1, "rev": 2, "tz": "UTC0", "outputs": [ { "key": "feeder", "kind": "feeder", "channels": { "motor": "feeder" }, "feed_times": ["8:30"] } ] }

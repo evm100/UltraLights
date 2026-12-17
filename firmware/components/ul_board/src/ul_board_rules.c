@@ -124,6 +124,12 @@ void ul_board_check_pins(const ul_board_desc_t *b, ul_pin_report_t *r)
             }
         }
         CLAIM(ch->gpio, false);
+        if (ch->type == UL_CH_FEEDER) {
+            /* STEP is gpio; DIR, EN and the PARK switch are pins of the same channel. */
+            CLAIM(ch->dir_gpio, false);
+            CLAIM(ch->en_gpio, false);
+            CLAIM(ch->home_gpio, false);
+        }
         if (ch->type == UL_CH_PWM || ch->type == UL_CH_SERVO) {
             /* Servos share LEDC with PWM: a channel each, and one 50 Hz timer between them. */
             uint32_t hz = ch->type == UL_CH_SERVO ? UL_SERVO_HZ : ch->hz;

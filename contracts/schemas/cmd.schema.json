@@ -7,7 +7,7 @@
   "required": ["id", "op"],
   "properties": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9-]{8,40}$" },
-    "op": { "enum": ["identify", "reboot", "wifi_reset", "factory_reset", "pulse", "ota", "selftest", "close", "sync"] },
+    "op": { "enum": ["identify", "reboot", "wifi_reset", "factory_reset", "pulse", "ota", "selftest", "close", "sync", "load", "clear_fault"] },
     "ts": { "type": "integer", "description": "Server unix time in seconds when sent." },
     "src": { "$ref": "common.schema.json#/$defs/src" }
   },
@@ -20,6 +20,8 @@
     { "required": ["url", "sha256", "version"], "properties": { "id": true, "op": { "const": "ota" }, "ts": true, "src": true, "url": { "type": "string", "pattern": "^https://" }, "sha256": { "$ref": "common.schema.json#/$defs/sha256" }, "version": { "$ref": "common.schema.json#/$defs/semver" } }, "additionalProperties": false },
     { "properties": { "id": true, "op": { "const": "selftest" }, "ts": true, "src": true }, "additionalProperties": false },
     { "required": ["out"], "properties": { "id": true, "op": { "const": "close" }, "ts": true, "src": true, "out": { "$ref": "common.schema.json#/$defs/key" } }, "additionalProperties": false, "description": "Solenoid only: end the running pulse now (no-op if closed)." },
-    { "required": ["out", "at"], "properties": { "id": true, "op": { "const": "sync" }, "ts": true, "src": true, "out": { "$ref": "common.schema.json#/$defs/key" }, "at": { "oneOf": [{ "const": "off" }, { "$ref": "set.schema.json#/$defs/mode" }] } }, "additionalProperties": false, "description": "cycle only: the appliance is really in `at` (someone pressed its button, or it lost power). The device takes that as both its position and its target, without pressing. Fails with 'busy' while a press is running." }
+    { "required": ["out", "at"], "properties": { "id": true, "op": { "const": "sync" }, "ts": true, "src": true, "out": { "$ref": "common.schema.json#/$defs/key" }, "at": { "oneOf": [{ "const": "off" }, { "$ref": "set.schema.json#/$defs/mode" }] } }, "additionalProperties": false, "description": "cycle only: the appliance is really in `at` (someone pressed its button, or it lost power). The device takes that as both its position and its target, without pressing. Fails with 'busy' while a press is running." },
+    { "required": ["out"], "properties": { "id": true, "op": { "const": "load" }, "ts": true, "src": true, "out": { "$ref": "common.schema.json#/$defs/key" } }, "additionalProperties": false, "description": "feeder only: every slot was just refilled. Nothing moves. The rotor must be at PARK (else 'not_at_park'); fails with 'busy' while it moves. Does not touch today's count." },
+    { "required": ["out"], "properties": { "id": true, "op": { "const": "clear_fault" }, "ts": true, "src": true, "out": { "$ref": "common.schema.json#/$defs/key" } }, "additionalProperties": false, "description": "feeder only: a person has checked the feeder. Clears the latched fault and finds PARK again, moving backward only; a new fault latches if that fails." }
   ]
 }

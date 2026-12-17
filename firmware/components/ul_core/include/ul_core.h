@@ -85,12 +85,25 @@ typedef struct {
      * rest. ul_core never starts a press while one is running on that channel.
      */
     esp_err_t (*press)(void *ctx);
+    /*
+     * feeder: the output now using this channel, or def = NULL when none does
+     * (then it must never feed). tz is the config's POSIX time zone ("" = none).
+     * Copy what you need; called with ul_core's lock held, so don't call back.
+     * The driver keeps its own schedule and decides every feed itself: nothing
+     * in ul_core can make it feed.
+     */
+    void (*feeder_setup)(void *ctx, const ul_output_def_t *def, const char *tz);
+    /* feeder: load or clear_fault. NULL = done, else an error code for cmd_result ("busy", ...). */
+    const char *(*feeder_cmd)(void *ctx, ul_op_t op);
 } ul_channel_ops_t;
 
 esp_err_t ul_core_register_channel(const char *id, const ul_channel_ops_t *ops, void *ctx);
 
 /* A press started with ops->press has finished (ok = false: it could not be done). Any task. */
 void ul_core_press_done(const char *channel_id, bool ok);
+
+/* A feeder channel's state changed (moving = the rotor is turning). Any task; publishes state. */
+void ul_core_feeder_report(const char *channel_id, const ul_feeder_state_t *st, bool moving);
 
 /* ---------- boot ---------- */
 
@@ -131,6 +144,12 @@ esp_err_t ul_core_close(const char *key);
  * runs, ESP_ERR_INVALID_ARG for a mode the output doesn't have.
  */
 esp_err_t ul_core_sync(const char *key, const char *at, const char *src);
+
+/*
+ * feeder: UL_OP_LOAD or UL_OP_CLEAR_FAULT. NULL = done, else an error code:
+ * no_such_output, not_a_feeder, busy, not_at_park, ...
+ */
+const char *ul_core_feeder_cmd(const char *key, ul_op_t op);
 
 /* Blink one output (key) or all of them (NULL) for ms, then restore. */
 esp_err_t ul_core_identify(const char *key, uint32_t ms);

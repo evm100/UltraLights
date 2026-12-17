@@ -12,7 +12,7 @@ cJSON *ul_channel_to_cjson(const ul_channel_desc_t *ch);
 #define MAX_SEQ 9007199254740991LL
 
 static const char *const CAP_NAMES[] = {"onoff", "level", "cct", "color", "white",
-                                        "effect", "pulse", "motion", "power", "mode"};
+                                        "effect", "pulse", "motion", "power", "mode", "feed"};
 static const char *const CURVE_NAMES[] = {"cie", "linear"};
 static const char *const POWER_ON_NAMES[] = {"last", "off", "on"};
 
@@ -33,6 +33,54 @@ static bool is_sha256(const char *s) { return is_hex(s, 64); }
 static bool is_name(const char *s) { return s[0] != '\0'; }
 static bool is_mode(const char *s) { return ul_is_key(s) && strcmp(s, "off") != 0; }
 static bool is_at(const char *s) { return ul_is_key(s); }
+
+static const char *const FEEDER_FAULTS[] = {"not_at_park", "switch_stuck", "park_not_found", "lost_steps",
+                                            "motor", "storage", NULL};
+static const char *const FEEDER_SKIPS[] = {"empty", "fault", "day_cap", "too_soon", "busy", NULL};
+
+static bool in_list(const char *const *list, const char *s)
+{
+    for (; *list; list++) {
+        if (strcmp(*list, s) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_fault(const char *s) { return in_list(FEEDER_FAULTS, s); }
+static bool is_skip(const char *s) { return in_list(FEEDER_SKIPS, s); }
+
+/* "HH:MM" (contracts output feed_times) to minutes after midnight, or -1. */
+static int hhmm(const char *s)
+{
+    if (strlen(s) != 5 || s[2] != ':') {
+        return -1;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (i != 2 && (s[i] < '0' || s[i] > '9')) {
+            return -1;
+        }
+    }
+    int h = (s[0] - '0') * 10 + (s[1] - '0'), m = (s[3] - '0') * 10 + (s[4] - '0');
+    return h > 23 || m > 59 ? -1 : h * 60 + m;
+}
+
+/* POSIX TZ string, as the config schema's pattern. */
+static bool is_tz(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 3 || n > 63 || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') || s[0] == '<')) {
+        return false;
+    }
+    for (size_t i = 1; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("<>+:,./-", c))) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /* ---------- outputs and config ---------- */
 
@@ -136,6 +184,37 @@ static int output_from_cjson(const cJSON *o, ul_output_def_t *d, jerr_t *e)
     if (r == J_OK) {
         d->max_on_ms = (uint32_t)v;
     }
+    d->max_per_day = 1;
+    if ((r = j_int(o, "max_per_day", 1, UL_FEED_MAX_PER_DAY, &v, false, e)) < 0) {
+        return J_BAD;
+    }
+    if (r == J_OK) {
+        d->max_per_day = (uint8_t)v;
+    }
+    const cJSON *ft = cJSON_GetObjectItemCaseSensitive(o, "feed_times");
+    if (ft) {
+        if (!cJSON_IsArray(ft) || cJSON_GetArraySize(ft) > UL_FEED_TIMES_MAX) {
+            return j_fail(e, "output %s: feed_times must be at most %d times", d->key, UL_FEED_TIMES_MAX);
+        }
+        const cJSON *x;
+        cJSON_ArrayForEach(x, ft) {
+            int m = cJSON_IsString(x) ? hhmm(x->valuestring) : -1;
+            if (m < 0) {
+                return j_fail(e, "output %s: feed_times must be \"HH:MM\"", d->key);
+            }
+            for (int i = 0; i < d->n_feed_times; i++) {
+                if (d->feed_min[i] == m) {
+                    return j_fail(e, "output %s: feed time %s twice", d->key, x->valuestring);
+                }
+            }
+            d->feed_min[d->n_feed_times++] = (uint16_t)m;
+        }
+    }
+    if (d->kind == UL_KIND_FEEDER &&
+        (cJSON_GetObjectItemCaseSensitive(o, "power_on") || cJSON_GetObjectItemCaseSensitive(o, "max_level") ||
+         cJSON_GetObjectItemCaseSensitive(o, "max_on_ms"))) {
+        return j_fail(e, "output %s: a feeder has no power_on, max_level or max_on_ms", d->key);
+    }
     /* caps are device-reported; validate their shape but don't trust them. */
     const cJSON *caps = cJSON_GetObjectItemCaseSensitive(o, "caps");
     if (caps && !cJSON_IsArray(caps)) {
@@ -189,6 +268,15 @@ static cJSON *output_to_cjson(const ul_output_def_t *d, bool with_caps)
     if (d->kind == UL_KIND_SOLENOID) {
         cJSON_AddNumberToObject(o, "max_on_ms", d->max_on_ms);
     }
+    if (d->kind == UL_KIND_FEEDER) {
+        cJSON *ft = cJSON_AddArrayToObject(o, "feed_times");
+        for (int i = 0; i < d->n_feed_times; i++) {
+            char t[6];
+            snprintf(t, sizeof(t), "%02u:%02u", (unsigned)(d->feed_min[i] / 60 % 24), (unsigned)(d->feed_min[i] % 60));
+            cJSON_AddItemToArray(ft, cJSON_CreateString(t));
+        }
+        cJSON_AddNumberToObject(o, "max_per_day", d->max_per_day);
+    }
     return o;
 }
 
@@ -222,6 +310,15 @@ int ul_config_decode(const char *json, size_t len, ul_config_t *c, char *err, si
         }
         c->n++;
     }
+    if (j_str(root, "tz", c->tz, sizeof(c->tz), false, is_tz, &e) < 0) {
+        goto out;
+    }
+    for (int i = 0; i < c->n; i++) {
+        if (c->out[i].kind == UL_KIND_FEEDER && c->out[i].n_feed_times && !c->tz[0]) {
+            j_fail(&e, "output %s: feed_times need the config's tz", c->out[i].key);
+            goto out;
+        }
+    }
     rc = 0;
 out:
     cJSON_Delete(root);
@@ -236,6 +333,9 @@ char *ul_config_encode(const ul_config_t *c)
     cJSON *outs = cJSON_AddArrayToObject(j, "outputs");
     for (int i = 0; i < c->n; i++) {
         cJSON_AddItemToArray(outs, output_to_cjson(&c->out[i], false));
+    }
+    if (c->tz[0]) {
+        cJSON_AddStringToObject(j, "tz", c->tz);
     }
     return j_print(j);
 }
@@ -362,6 +462,34 @@ static int state_decode(const char *json, size_t len, ul_state_msg_t *m, state_m
         if (r == J_OK) {
             m->fields |= UL_F_AT;
         }
+        const cJSON *fd = cJSON_GetObjectItemCaseSensitive(root, "feeder");
+        if (fd) {
+            ul_feeder_state_t *f = &m->feeder;
+            if (!cJSON_IsObject(fd) || j_int(fd, "left", 0, 15, &v, true, &e) < 0) {
+                if (!cJSON_IsObject(fd)) {
+                    j_fail(&e, "'feeder' must be an object");
+                }
+                goto out;
+            }
+            f->left = (uint8_t)v;
+            if (j_int(fd, "today", 0, UL_FEED_MAX_PER_DAY, &v, true, &e) < 0) {
+                goto out;
+            }
+            f->today = (uint8_t)v;
+            if (j_int(fd, "max_today", 0, UL_FEED_MAX_PER_DAY, &v, true, &e) < 0) {
+                goto out;
+            }
+            f->max_today = (uint8_t)v;
+            if ((r = j_int(fd, "last", 0, MAX_SEQ, &v, false, &e)) < 0) {
+                goto out;
+            }
+            f->last = r == J_OK ? v : 0;
+            if (j_str(fd, "fault", f->fault, sizeof(f->fault), false, is_fault, &e) < 0 ||
+                j_str(fd, "skip", f->skip, sizeof(f->skip), false, is_skip, &e) < 0) {
+                goto out;
+            }
+            m->fields |= UL_F_FEEDER;
+        }
     }
     if (mode == M_LIVE && !(m->fields & (UL_F_ON | UL_F_LEVEL | UL_F_CCT | UL_F_COLOR | UL_F_WHITE | UL_F_FADE | UL_F_SRC))) {
         j_fail(&e, "live message changes nothing");
@@ -427,6 +555,22 @@ char *ul_state_encode(const ul_state_msg_t *m)
     }
     if ((m->fields & UL_F_AT) && m->at[0]) {
         cJSON_AddStringToObject(j, "at", m->at);
+    }
+    if (m->fields & UL_F_FEEDER) {
+        const ul_feeder_state_t *f = &m->feeder;
+        cJSON *fd = cJSON_AddObjectToObject(j, "feeder");
+        cJSON_AddNumberToObject(fd, "left", f->left);
+        cJSON_AddNumberToObject(fd, "today", f->today);
+        cJSON_AddNumberToObject(fd, "max_today", f->max_today);
+        if (f->last > 0) {
+            cJSON_AddNumberToObject(fd, "last", (double)f->last);
+        }
+        if (f->fault[0]) {
+            cJSON_AddStringToObject(fd, "fault", f->fault);
+        }
+        if (f->skip[0]) {
+            cJSON_AddStringToObject(fd, "skip", f->skip);
+        }
     }
     if (m->src[0]) {
         cJSON_AddStringToObject(j, "src", m->src);
@@ -525,6 +669,8 @@ int ul_cmd_decode(const char *json, size_t len, ul_cmd_t *c, char *err, size_t e
         c->ms = (uint32_t)v;
         break;
     case UL_OP_CLOSE:
+    case UL_OP_LOAD:
+    case UL_OP_CLEAR_FAULT:
         if (j_str(root, "out", c->out, sizeof(c->out), true, ul_is_key, &e) < 0) {
             goto out;
         }
@@ -666,6 +812,12 @@ char *ul_info_encode(const ul_info_t *in)
                 for (int x = 0; x < ch->n_modes; x++) {
                     cJSON_AddItemToArray(m, cJSON_CreateString(ch->modes[x]));
                 }
+            }
+        }
+        /* feeder: the motor channel's slot count, for "n of 9 left". */
+        for (int k = 0; d->kind == UL_KIND_FEEDER && k < in->board->n_channels; k++) {
+            if (strcmp(in->board->ch[k].id, d->ch[UL_ROLE_MOTOR]) == 0) {
+                cJSON_AddNumberToObject(o, "slots", in->board->ch[k].slots);
             }
         }
         cJSON_AddItemToArray(outs, o);
