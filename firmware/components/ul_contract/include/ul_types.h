@@ -28,6 +28,9 @@ extern "C" {
 #define UL_FEED_MAX_PER_DAY 4      /* feeder output: max_per_day ceiling (contracts output) */
 #define UL_FEED_MIN_GAP_MIN 240    /* feeder: feed times at least 4 h apart, across midnight too */
 #define UL_TZ_SZ          64       /* config tz: POSIX TZ string + NUL */
+#define UL_MAX_PROGRAMS   4        /* config programs (contracts config) */
+#define UL_PROG_STOPS     6        /* daylight rise/set stops (contracts program $defs/stops) */
+#define UL_PROG_WINDOWS   4        /* timer windows (contracts program $defs/device_program) */
 
 typedef enum { UL_CHIP_ESP32C3 = 0, UL_CHIP_ESP32C6 = 1, UL_CHIP_COUNT } ul_chip_t;
 
@@ -142,13 +145,51 @@ typedef struct {
     uint8_t n_feed_times;
     uint16_t feed_min[UL_FEED_TIMES_MAX]; /* minutes after local midnight, as listed */
     uint8_t max_per_day;                /* default 1 */
+    /* program this output follows while its set says auto */
+    char program[UL_KEY_SZ];            /* one of the config's programs, "" = none */
+    float program_gain;                 /* daylight share, default 1 */
 } ul_output_def_t;
+
+/* ---------- programs: daylight curves and timers run on the node ---------- */
+
+typedef enum { UL_PROG_DAYLIGHT = 0, UL_PROG_WINDOW } ul_prog_type_t;
+
+/* Daylight anchors, in order round the clock. */
+enum { UL_PROG_RISE = 0, UL_PROG_FULL, UL_PROG_FADE, UL_PROG_OFF };
+
+typedef struct {
+    float level;                        /* 0..1 */
+    uint16_t k;                         /* 1000..20000 kelvin */
+    bool has_color;
+    uint8_t color[3];                   /* color outputs show this instead of k's blackbody color */
+} ul_look_t;
+
+typedef struct {
+    float at;                           /* 0 < at < 1, fraction of the ramp */
+    ul_look_t look;
+} ul_prog_stop_t;
+
+typedef struct {
+    char id[UL_KEY_SZ];
+    ul_prog_type_t type;
+    /* daylight */
+    uint16_t times[4];                  /* minutes after local midnight: rise, full, fade, off */
+    float scale;                        /* default 1 */
+    ul_look_t day;
+    uint8_t n_rise, n_set;
+    ul_prog_stop_t rise[UL_PROG_STOPS], set[UL_PROG_STOPS];
+    /* window (timer) */
+    uint8_t n_win;
+    uint16_t win[UL_PROG_WINDOWS][2];   /* [on, off] minutes after local midnight */
+} ul_program_t;
 
 typedef struct {
     int rev;
     int n;
     ul_output_def_t out[UL_MAX_OUTPUTS];
     char tz[UL_TZ_SZ];                  /* POSIX TZ, "" = absent */
+    int n_programs;
+    ul_program_t programs[UL_MAX_PROGRAMS];
 } ul_config_t;
 
 /* ---------- set / live / state ---------- */
@@ -158,6 +199,7 @@ enum {
     UL_F_WHITE = 1 << 4, UL_F_EFFECT = 1 << 5, UL_F_FADE = 1 << 6, UL_F_SRC = 1 << 7,
     UL_F_SEQ = 1 << 8, UL_F_PULSE_LEFT = 1 << 9, UL_F_MOTION = 1 << 10,
     UL_F_MODE = 1 << 11, UL_F_AT = 1 << 12, UL_F_FEEDER = 1 << 13,
+    UL_F_AUTO = 1 << 14, UL_F_MANUAL_UNTIL = 1 << 15,
 };
 
 /* feeder state (contracts state.feeder). Codes are "" when absent. */
@@ -184,6 +226,8 @@ typedef struct {
     char mode[UL_KEY_SZ];   /* cycle: selected mode (kept while off) */
     char at[UL_KEY_SZ];     /* cycle (state only): where the appliance is, "off" or a mode */
     ul_feeder_state_t feeder; /* feeder (state only) */
+    bool auto_;             /* set, state: follow the output's program ("auto") */
+    int64_t manual_until;   /* set, state: unix time a manual change holds until, 0 = none */
 } ul_state_msg_t;
 
 /* ---------- cmd ---------- */

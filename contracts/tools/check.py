@@ -18,6 +18,7 @@ from referencing import Registry, Resource
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import pins  # noqa: E402
+import program  # noqa: E402
 import ulboard  # noqa: E402
 
 schemas = {p.name.removesuffix(".schema.json"): json.loads(p.read_text()) for p in (ROOT / "schemas").glob("*.schema.json")}
@@ -79,6 +80,24 @@ if blob != ulboard.encode(payload) or ulboard.decode(blob) != payload:
     fail("vectors/ul_board.c3-bench.bin does not match partition/c3-bench.json")
 if (vec / "ul_board.c3-bench.crc").read_text().strip() != ulboard.crc_hex(payload):
     fail("vectors/ul_board.c3-bench.crc is stale")
+
+# Program evaluation vectors: the reference must still produce them, and every program in
+# them must be a valid device program (with valid times and stops).
+count += 1
+if json.loads((vec / "program-eval.json").read_text()) != program.vectors():
+    fail("vectors/program-eval.json is stale: python3 contracts/tools/program.py --write-vectors")
+dp = Draft202012Validator({"$id": "https://lights.evm100.org/contracts/v1/_dp", "$ref": "program.schema.json#/$defs/device_program"}, registry=registry)
+for f in [ROOT / "examples" / "config" / "aquarium.json"]:
+    for p in json.loads(f.read_text()).get("programs", []):
+        count += 1
+        errs = list(dp.iter_errors(p))
+        if errs:
+            fail(f"{f.relative_to(ROOT)} program {p['id']}: {errs[0].message}")
+        elif "daylight" in p and (program.spans(p["daylight"]["times"]) is None or not program.stops_ok(p["daylight"].get("rise", []))
+                                  or not program.stops_ok(p["daylight"].get("set", []))):
+            fail(f"{f.relative_to(ROOT)} program {p['id']}: times or stops out of order")
+        elif "window" in p and program.windows_ok(p["window"]):
+            fail(f"{f.relative_to(ROOT)} program {p['id']}: {program.windows_ok(p['window'])}")
 
 print(f"{count} checks, {failures} failures")
 sys.exit(1 if failures else 0)

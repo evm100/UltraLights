@@ -7,6 +7,7 @@
   import { go } from "../lib/router.svelte.js";
   import { blankGrantForm, buildGrant, grantForm, grantProblem, grantStatus, grantText } from "../lib/grants.js";
   import GrantEditor from "../components/GrantEditor.svelte";
+  import SystemsSettings from "../components/SystemsSettings.svelte";
 
   let { id } = $props();
   let hid = $derived(Number(id));
@@ -226,6 +227,7 @@
         </div>
       {:else}<p class="small muted">No devices in this home yet.</p>{/each}
     </section>
+    <SystemsSettings {home} />
   {/if}
 
   {#if canPeople}

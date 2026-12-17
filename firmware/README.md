@@ -71,6 +71,7 @@ components/
   ul_switch/           relay/solenoid GPIOs
   ul_servo/            servo button presser (LEDC, 50 Hz) for cycle outputs
   ul_feeder/           revolver fish feeder: stepper, PARK switch, its own schedule and daily cap
+  ul_program/          programs run on the node: daylight curves for lights, timers for relays
   ul_status/           status LED patterns
   ul_wifi/             station, backoff, DNS override, SNTP
   ul_provision/        setup access point, captive DNS, setup page, reset button
@@ -91,10 +92,39 @@ and are built with `WHOLE_ARCHIVE`, so `main` never lists them. `ul_core_boot()`
 1. NVS (erased if unreadable, e.g. after a v5 node is converted), netif, event loop.
 2. `ul_board_load()`: magic, format, CRC, schema, chip match, pin rules. A rejected board drives no outputs.
 3. Driver stage (`ul_pwm` 10, `ul_servo` 15, `ul_argb` 20, `ul_switch` 30, `ul_feeder` 40): each registers the channels it found.
-4. Saved config (or the default mapping), saved state, `power_on`, first render.
-5. Service stage: `ul_status` 0, `ul_wifi` 10, `ul_health` 15, `ul_provision` 20, `ul_identity` 30, `ul_mqtt` 40, `ul_ota` 50.
+4. Saved config (or the default mapping), its time zone (`tz`, set as the process `TZ`), saved state
+   (including each output's `auto` and `manual_until`), `power_on`, first render.
+5. Service stage: `ul_status` 0, `ul_wifi` 10, `ul_health` 15, `ul_provision` 20, `ul_identity` 30,
+   `ul_program` 35, `ul_mqtt` 40, `ul_ota` 50.
 
 Services talk through `ul_core` events (`UL_EV_NET_UP`, `UL_EV_IDENTITY_READY`, `UL_EV_STATE`, ...).
+
+### Programs
+
+The config's `programs` (daylight curves, timers) run on the node, so an aquarium's day goes on
+without the server ([`contracts/README.md`](../contracts/README.md), "Programs"). `ul_program` is
+the clock: every tick (2 s), or at once when `ul_core` posts `UL_EV_PROGRAM`, it renders each
+output's program at the local time of day (`ul_program_logic.c`, a port of
+`contracts/tools/program.py`, tested against its vectors) and hands the look to
+`ul_core_program_drive()`. `ul_core` decides whether the output follows its program right now:
+
+- it has a program, its set said `auto`, and the clock is set (before that, outputs keep their
+  saved state and `power_on`);
+- no manual hold: `manual_until` from the set is not ahead, and no `live` message came in the last
+  10 s (RAM only, so a dragged slider isn't fought);
+- identify isn't blinking it.
+
+A set that arrives while the output follows (e.g. `auto: true` replayed after a reconnect) only
+updates `seq`, `auto` and `manual_until`: its own fields would flash a stale look. When a hold
+ends, `ul_core` clears `manual_until`, publishes, and the program takes over with a short fade
+(`CONFIG_UL_PROGRAM_TAKEOVER_FADE_MS`); steps of a running curve fade over one tick. Program
+changes publish state at once on on/off and takeover, otherwise at most once a minute (or when the
+level moved 10 %), and are never written to flash. `auto` and `manual_until` are saved with each
+output's state (NVS `states2`), so a node rebooting without the server keeps following.
+
+`ul_core` is the only caller of `setenv("TZ")` (under its lock); `ul_feeder` and `ul_program` just
+call `localtime_r`. The config itself is kept as a JSON blob (`cfg`), since a config with programs
+can pass NVS's 4000-byte string limit; the older `config` string and `states` blob are read once.
 
 ### Fades
 

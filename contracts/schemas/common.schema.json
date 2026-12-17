@@ -11,6 +11,7 @@
     "level": { "type": "number", "minimum": 0, "maximum": 1, "description": "Perceived brightness, 0 to 1. The device maps it to duty with the output's curve." },
     "kelvin": { "type": "integer", "minimum": 1000, "maximum": 10000 },
     "rgb": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3, "description": "sRGB color at full brightness; level scales it." },
+    "hhmm": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Local time of day, 24 h (the config's tz on a device, the home's time zone on the server)." },
     "fade_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
     "src": { "type": "string", "maxLength": 64, "pattern": "^[a-z]+(:[A-Za-z0-9_.-]+)*$", "description": "Who caused a change: ui:<user>, sched:<id>, scene:<id>, ai:<job>, admin:<user>, device (local button)." },
     "seq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Per (device, output) ordering number from the server. Monotonic; the server uses max(last + 1, unix time in microseconds)." },

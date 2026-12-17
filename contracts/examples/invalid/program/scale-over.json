@@ -1,0 +1,1 @@
+{ "v": 1, "name": "x", "daylight": { "times": { "rise": "07:00", "full": "08:00", "fade": "18:00", "off": "19:00" }, "scale": 1.5, "day": { "level": 1, "k": 5000 } }, "targets": [] }

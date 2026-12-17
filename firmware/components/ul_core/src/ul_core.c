@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
@@ -21,6 +22,7 @@ ESP_EVENT_DEFINE_BASE(UL_EVENT);
 #define MAX_MODULES       24
 #define MAX_FADE_POINTS   8
 #define IDENTIFY_TICK_US  (250 * 1000)
+#define LIVE_HOLD_US      (10 * 1000 * 1000) /* contracts: a live message holds a program off for 10 s */
 
 typedef struct {
     char id[UL_KEY_SZ];
@@ -42,6 +44,9 @@ typedef struct {
     int ch[UL_ROLE_COUNT];        /* index into s_chans, -1 = none */
     ul_state_msg_t shown;         /* what the hardware was last told */
     int64_t pulse_end_us;         /* 0 = no pulse */
+    /* programs (RAM only) */
+    int64_t live_hold_us;         /* a live message holds the program off until then (esp_timer time) */
+    bool prog_driving;            /* the program drove it last (else the next program step is a takeover) */
 } out_rt_t;
 
 static SemaphoreHandle_t s_lock;
@@ -55,6 +60,8 @@ static esp_timer_handle_t s_save_timer, s_pulse_timer, s_identify_timer;
 static int64_t s_identify_end_us;
 static int s_identify_idx = -2; /* -2 none, -1 all, else index */
 static bool s_identify_phase;
+static char s_tz_applied[UL_TZ_SZ];
+static bool s_tz_set;
 
 static const ul_module_t *s_modules[MAX_MODULES];
 static int s_nmodules;
@@ -114,6 +121,38 @@ void ul_core_report_error(const char *code, const char *out, const char *fmt, ..
 static void post_state(int idx)
 {
     esp_event_post(UL_EVENT, UL_EV_STATE, &idx, sizeof(idx), 0);
+}
+
+/* Ask ul_program (if built) to re-evaluate now; ul_core doesn't depend on it. */
+static void kick_programs(void)
+{
+    esp_event_post(UL_EVENT, UL_EV_PROGRAM, NULL, 0, 0);
+}
+
+/*
+ * The config's tz becomes the process time zone, for everything timed by the
+ * local clock (programs, feeder schedules). Only ul_core calls setenv("TZ"),
+ * always with its lock held, so two writers never race. Lock held.
+ */
+static void apply_tz(void)
+{
+    if (s_tz_set && strcmp(s_tz_applied, s_cfg.tz) == 0) {
+        return;
+    }
+    memcpy(s_tz_applied, s_cfg.tz, sizeof(s_tz_applied));
+    s_tz_set = true;
+    if (s_tz_applied[0]) {
+        setenv("TZ", s_tz_applied, 1);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+    ESP_LOGI(TAG, "time zone %s", s_tz_applied[0] ? s_tz_applied : "UTC");
+}
+
+bool ul_core_clock_valid(void)
+{
+    return time(NULL) > UL_TIME_VALID;
 }
 
 /* ---------- channels ---------- */
@@ -295,7 +334,7 @@ static void feeder_setup_all(void)
             continue;
         }
         int idx = out_for_chan(ci, UL_ROLE_MOTOR);
-        c->ops->feeder_setup(c->ctx, idx >= 0 ? &s_cfg.out[idx] : NULL, s_cfg.tz);
+        c->ops->feeder_setup(c->ctx, idx >= 0 ? &s_cfg.out[idx] : NULL);
     }
 }
 
@@ -399,6 +438,7 @@ static void bind_channels(int idx)
 
 /* ---------- persistence ---------- */
 
+/* Each output's state, saved a few seconds after a change (key "states2"). */
 typedef struct __attribute__((packed)) {
     char key[UL_KEY_SZ];
     uint8_t kind;
@@ -407,28 +447,43 @@ typedef struct __attribute__((packed)) {
     uint16_t cct;
     uint8_t color[3];
     float white;
+} saved_look_t;
+
+typedef struct __attribute__((packed)) {
+    saved_look_t look;
+    uint8_t auto_;          /* follows its program, so it keeps following after a reboot without the server */
+    int64_t manual_until;   /* unix time a manual change holds until, 0 = none */
 } saved_t;
+
+/* Firmware before programs saved saved_look_t records under "states": read once, then replaced. */
+#define STATES_KEY     "states2"
+#define STATES_OLD_KEY "states"
 
 static void save_states(void *arg)
 {
-    saved_t rec[UL_MAX_OUTPUTS];
+    static saved_t rec[UL_MAX_OUTPUTS]; /* esp_timer task only */
     LOCK();
     int n = s_cfg.n;
     for (int i = 0; i < n; i++) {
         const ul_state_msg_t *c = &s_rt[i].st.cur;
+        saved_look_t *l = &rec[i].look;
         memset(&rec[i], 0, sizeof(rec[i]));
-        memcpy(rec[i].key, s_cfg.out[i].key, sizeof(rec[i].key));
-        rec[i].kind = (uint8_t)s_cfg.out[i].kind;
-        rec[i].on = s_cfg.out[i].kind == UL_KIND_SOLENOID || s_cfg.out[i].kind == UL_KIND_FEEDER ? 0 : c->on;
-        rec[i].level = c->level;
-        rec[i].cct = c->cct;
-        memcpy(rec[i].color, c->color, 3);
-        rec[i].white = c->white;
+        memcpy(l->key, s_cfg.out[i].key, sizeof(l->key));
+        l->kind = (uint8_t)s_cfg.out[i].kind;
+        l->on = s_cfg.out[i].kind == UL_KIND_SOLENOID || s_cfg.out[i].kind == UL_KIND_FEEDER ? 0 : c->on;
+        l->level = c->level;
+        l->cct = c->cct;
+        memcpy(l->color, c->color, 3);
+        l->white = c->white;
+        rec[i].auto_ = c->auto_;
+        rec[i].manual_until = c->manual_until;
     }
     UNLOCK();
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "states", rec, (size_t)n * sizeof(saved_t));
+        if (nvs_set_blob(h, STATES_KEY, rec, (size_t)n * sizeof(saved_t)) == ESP_OK) {
+            nvs_erase_key(h, STATES_OLD_KEY); /* ESP_ERR_NVS_NOT_FOUND once it's gone */
+        }
         nvs_commit(h);
         nvs_close(h);
     }
@@ -516,13 +571,23 @@ static void schedule_save(void)
 
 static void restore_states(void)
 {
-    saved_t rec[UL_MAX_OUTPUTS];
+    static saved_t rec[UL_MAX_OUTPUTS];
+    static saved_look_t old[UL_MAX_OUTPUTS];
     size_t len = sizeof(rec);
     int n = 0;
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_blob(h, "states", rec, &len) == ESP_OK) {
+        if (nvs_get_blob(h, STATES_KEY, rec, &len) == ESP_OK) {
             n = (int)(len / sizeof(saved_t));
+        } else {
+            len = sizeof(old);
+            if (nvs_get_blob(h, STATES_OLD_KEY, old, &len) == ESP_OK) {
+                n = (int)(len / sizeof(saved_look_t));
+                for (int k = 0; k < n; k++) {
+                    memset(&rec[k], 0, sizeof(rec[k]));
+                    rec[k].look = old[k];
+                }
+            }
         }
         nvs_close(h);
     }
@@ -533,12 +598,15 @@ static void restore_states(void)
         s_rt[i].shown.on = false;
         ul_state_msg_t *c = &s_rt[i].st.cur;
         for (int k = 0; k < n; k++) {
-            if (strncmp(rec[k].key, d->key, UL_KEY_SZ) == 0 && rec[k].kind == d->kind) {
-                c->on = rec[k].on;
-                c->level = rec[k].level;
-                c->cct = rec[k].cct;
-                memcpy(c->color, rec[k].color, 3);
-                c->white = rec[k].white;
+            const saved_look_t *l = &rec[k].look;
+            if (strncmp(l->key, d->key, UL_KEY_SZ) == 0 && l->kind == d->kind) {
+                c->on = l->on;
+                c->level = l->level;
+                c->cct = l->cct;
+                memcpy(c->color, l->color, 3);
+                c->white = l->white;
+                c->auto_ = rec[k].auto_ != 0;
+                c->manual_until = c->auto_ ? rec[k].manual_until : 0;
                 break;
             }
         }
@@ -552,18 +620,30 @@ static void restore_states(void)
     }
 }
 
+/*
+ * The config is kept as its JSON in a blob ("cfg"): an NVS string holds at most
+ * 4000 bytes, which a full config with programs can pass. Older firmware kept
+ * it as a string ("config"), still read once.
+ */
+#define CONFIG_KEY     "cfg"
+#define CONFIG_OLD_KEY "config"
+
 static void save_config(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
+    nvs_erase_key(h, CONFIG_OLD_KEY);
     if (s_cfg.rev == 0) {
-        nvs_erase_key(h, "config");
+        nvs_erase_key(h, CONFIG_KEY);
     } else {
         char *json = ul_config_encode(&s_cfg);
         if (json) {
-            nvs_set_str(h, "config", json);
+            esp_err_t err = nvs_set_blob(h, CONFIG_KEY, json, strlen(json));
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "saving config rev %d: %s", s_cfg.rev, esp_err_to_name(err));
+            }
             free(json);
         }
     }
@@ -579,12 +659,14 @@ static void load_config(void)
         return;
     }
     size_t len = 0;
-    if (nvs_get_str(h, "config", NULL, &len) == ESP_OK && len > 1) {
+    bool blob = nvs_get_blob(h, CONFIG_KEY, NULL, &len) == ESP_OK && len > 0;
+    if (blob || (nvs_get_str(h, CONFIG_OLD_KEY, NULL, &len) == ESP_OK && len > 1)) {
         char *json = malloc(len);
         ul_config_t *c = malloc(sizeof(*c));
-        if (json && c && nvs_get_str(h, "config", json, &len) == ESP_OK) {
+        if (json && c &&
+            (blob ? nvs_get_blob(h, CONFIG_KEY, json, &len) : nvs_get_str(h, CONFIG_OLD_KEY, json, &len)) == ESP_OK) {
             char err[120];
-            if (ul_config_decode(json, len - 1, c, err, sizeof(err)) == 0 &&
+            if (ul_config_decode(json, blob ? len : len - 1, c, err, sizeof(err)) == 0 &&
                 ul_mapping_validate(s_board, c, err, sizeof(err)) == 0) {
                 s_cfg = *c;
             } else {
@@ -699,7 +781,15 @@ bool ul_core_output_state(int idx, ul_state_msg_t *out)
             out->pulse_ms_left = left > 0 ? (uint32_t)left : 0;
             out->fields |= UL_F_PULSE_LEFT;
         }
-        out->fields &= ~(uint32_t)UL_F_FADE;
+        out->fields &= ~(uint32_t)(UL_F_FADE | UL_F_AUTO | UL_F_MANUAL_UNTIL);
+        if (s_cfg.out[idx].program[0]) {
+            /* auto only for outputs with a program; manual_until only while it holds. */
+            out->fields |= UL_F_AUTO;
+            if (out->auto_ && out->manual_until > 0 &&
+                (!ul_core_clock_valid() || out->manual_until > (int64_t)time(NULL))) {
+                out->fields |= UL_F_MANUAL_UNTIL;
+            }
+        }
     }
     UNLOCK();
     return ok;
@@ -739,18 +829,41 @@ esp_err_t ul_core_apply(const char *key, const ul_state_msg_t *msg, bool live)
         return ESP_ERR_NOT_SUPPORTED; /* solenoids only pulse; motion is an input; feeders feed on their own schedule */
     }
     const ul_channel_desc_t *pd = press_desc(idx);
-    int applied = pd ? ul_cycle_apply(&s_rt[idx].st, d, pd, msg, live) : ul_state_apply(&s_rt[idx].st, d, msg, live);
+    out_rt_t *rt = &s_rt[idx];
+    ul_state_msg_t before = rt->st.cur;
+    int applied = pd ? ul_cycle_apply(&rt->st, d, pd, msg, live) : ul_state_apply(&rt->st, d, msg, live);
     if (!applied) {
         UNLOCK();
         return ESP_ERR_INVALID_STATE;
     }
-    uint32_t fade = (msg->fields & UL_F_FADE) ? msg->fade_ms : (live ? 60 : 400);
-    if (s_identify_idx == -2 || pd) {
-        drive(idx, &s_rt[idx].st.cur, fade);
+    int64_t now = (int64_t)time(NULL);
+    bool has_prog = d->program[0] != '\0';
+    if (has_prog && !live && now > UL_TIME_VALID && ul_state_follows(d, &rt->st.cur, now)) {
+        /* The program is in charge: showing this set's own fields would flash a stale look.
+         * Keep what is shown; the program service takes it from here (with a fade if it
+         * was held). */
+        ul_state_keep_look(&rt->st.cur, &before);
+        rt->live_hold_us = 0;
+    } else {
+        if (has_prog) {
+            rt->prog_driving = false;
+            if (live && rt->st.cur.auto_) {
+                rt->live_hold_us = esp_timer_get_time() + LIVE_HOLD_US; /* don't fight a dragged slider */
+            } else if (!live) {
+                rt->live_hold_us = 0;
+            }
+        }
+        uint32_t fade = (msg->fields & UL_F_FADE) ? msg->fade_ms : (live ? 60 : 400);
+        if (s_identify_idx == -2 || pd) {
+            drive(idx, &rt->st.cur, fade);
+        }
     }
     schedule_save();
     UNLOCK();
     post_state(idx);
+    if (has_prog) {
+        kick_programs();
+    }
     return ESP_OK;
 }
 
@@ -818,6 +931,7 @@ esp_err_t ul_core_apply_config(const char *json, size_t len)
             chan_off(ci);
         }
     }
+    apply_tz();
     feeder_setup_all();
     for (int i = 0; i < s_cfg.n; i++) {
         feeder_fill(i);
@@ -833,6 +947,7 @@ esp_err_t ul_core_apply_config(const char *json, size_t len)
     for (int i = 0; i < n; i++) {
         post_state(i);
     }
+    kick_programs();
     return rc;
 }
 
@@ -932,6 +1047,82 @@ esp_err_t ul_core_identify(const char *key, uint32_t ms)
     return ESP_OK;
 }
 
+bool ul_core_output_program(int idx, ul_output_def_t *def, ul_program_t *prog)
+{
+    bool ok = false;
+    LOCK();
+    if (idx >= 0 && idx < s_cfg.n && s_cfg.out[idx].program[0]) {
+        for (int k = 0; k < s_cfg.n_programs; k++) {
+            if (strcmp(s_cfg.programs[k].id, s_cfg.out[idx].program) == 0) {
+                *def = s_cfg.out[idx];
+                *prog = s_cfg.programs[k];
+                ok = true;
+                break;
+            }
+        }
+    }
+    UNLOCK();
+    return ok;
+}
+
+esp_err_t ul_core_program_drive(int idx, const ul_state_msg_t *look, const ul_program_drive_t *o, bool *posted)
+{
+    if (posted) {
+        *posted = false;
+    }
+    int64_t now = (int64_t)time(NULL);
+    if (now <= UL_TIME_VALID) {
+        return ESP_ERR_INVALID_STATE; /* outputs keep their saved state and power_on until the clock is set */
+    }
+    LOCK();
+    if (idx < 0 || idx >= s_cfg.n || !s_cfg.out[idx].program[0]) {
+        UNLOCK();
+        return ESP_ERR_NOT_FOUND;
+    }
+    const ul_output_def_t *d = &s_cfg.out[idx];
+    out_rt_t *rt = &s_rt[idx];
+    ul_state_msg_t *cur = &rt->st.cur;
+    bool post = false;
+    if (cur->manual_until && cur->manual_until <= now) {
+        cur->manual_until = 0; /* the manual change has had its time: back to the program */
+        post = true;
+        schedule_save();
+    }
+    bool identifying = s_identify_idx == -1 || s_identify_idx == idx;
+    if (!ul_state_follows(d, cur, now) || rt->live_hold_us > esp_timer_get_time() || identifying) {
+        UNLOCK();
+        if (post) {
+            post_state(idx);
+            if (posted) {
+                *posted = true;
+            }
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+    rt->live_hold_us = 0;
+    char src[UL_SRC_SZ];
+    snprintf(src, sizeof(src), "program:%s", d->program);
+    bool takeover = !rt->prog_driving || strcmp(cur->src, src) != 0;
+    bool was_on = cur->on;
+    bool changed = ul_state_apply_look(cur, d, look);
+    memcpy(cur->src, src, sizeof(cur->src));
+    if (changed || takeover) {
+        uint32_t fade = d->kind == UL_KIND_RELAY ? 0 : takeover ? o->takeover_ms : o->fade_ms;
+        drive(idx, cur, fade);
+    }
+    rt->prog_driving = true;
+    /* No schedule_save(): a program's looks are recomputed, never written to flash. */
+    post = post || takeover || cur->on != was_on || o->publish;
+    UNLOCK();
+    if (post) {
+        post_state(idx);
+        if (posted) {
+            *posted = true;
+        }
+    }
+    return ESP_OK;
+}
+
 esp_err_t ul_core_forget(void)
 {
     nvs_handle_t h;
@@ -983,6 +1174,7 @@ esp_err_t ul_core_boot(void)
         for (int i = 0; i < s_cfg.n; i++) {
             bind_channels(i);
         }
+        apply_tz();
         feeder_setup_all();
         restore_states();
         for (int i = 0; i < s_cfg.n; i++) {

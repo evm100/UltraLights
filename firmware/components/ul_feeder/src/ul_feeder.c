@@ -53,8 +53,6 @@ static int s_n;
 static SemaphoreHandle_t s_lock;    /* fields above; never held while calling ul_core or moving */
 static SemaphoreHandle_t s_motion;  /* one rotor moves at a time (they share the step timer) */
 static TaskHandle_t s_task;
-static char s_tz[UL_TZ_SZ];
-static bool s_tz_dirty;
 
 static const ul_feed_limits_t LIMITS = {
     .hard_cap = CONFIG_UL_FEEDER_MAX_PER_DAY,
@@ -455,26 +453,6 @@ static esp_err_t run_home(feeder_t *f, bool asked)
 
 /* ---------- the schedule ---------- */
 
-static void apply_tz(void)
-{
-    char tz[UL_TZ_SZ];
-    LOCK();
-    bool dirty = s_tz_dirty;
-    s_tz_dirty = false;
-    memcpy(tz, s_tz, sizeof(tz));
-    UNLOCK();
-    if (!dirty) {
-        return;
-    }
-    if (tz[0]) {
-        setenv("TZ", tz, 1);
-    } else {
-        unsetenv("TZ");
-    }
-    tzset();
-    ESP_LOGI(TAG, "time zone %s", tz[0] ? tz : "UTC");
-}
-
 static void tick_one(feeder_t *f, time_t now, uint32_t day, uint16_t minute)
 {
     LOCK();
@@ -518,7 +496,6 @@ static void task(void *arg)
         report(&s_f[i]);
     }
     for (;;) {
-        apply_tz();
         for (int i = 0; i < s_n; i++) {
             feeder_t *f = &s_f[i];
             LOCK();
@@ -545,7 +522,7 @@ static void task(void *arg)
 
 /* ---------- channel ops (called by ul_core) ---------- */
 
-static void op_setup(void *ctx, const ul_output_def_t *def, const char *tz)
+static void op_setup(void *ctx, const ul_output_def_t *def)
 {
     feeder_t *f = ctx;
     LOCK();
@@ -558,10 +535,6 @@ static void op_setup(void *ctx, const ul_output_def_t *def, const char *tz)
         snprintf(f->out, sizeof(f->out), "%s", def->key);
     }
     f->sched_new = true;
-    if (strcmp(tz ? tz : "", s_tz) != 0) {
-        snprintf(s_tz, sizeof(s_tz), "%s", tz ? tz : "");
-        s_tz_dirty = true;
-    }
     UNLOCK();
     ESP_LOGI(TAG, "%s: %u feed time(s), at most %u a day%s", f->d->id, f->sched.n, f->sched.max_per_day,
              def ? "" : " (no output: never feeds)");

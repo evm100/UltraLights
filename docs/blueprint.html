@@ -638,6 +638,16 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
               <li><b>Not a light.</b> The feeder isn't in the light kinds, so room toggles and grants leave it alone. Bench commands (jog, measure, test feed) are on the serial console only, in a bring-up build.</li>
             </ul>
             The pure rules (day roll, caps, gaps, due times, recovery bounds) live in <code>ul_feeder_logic.c</code> and are host-tested, including a randomized run over thousands of days of schedule changes, reboots and clock jumps.</div>
+          <div class="callout" id="programs"><b>Programs: daylight curves and timers that run on the node.</b> A <em>program</em> belongs to a home and drives any number of its outputs. Two types, one model:
+            <ul>
+              <li><b>Daylight curve</b> (lights). Four local times, <code>rise → full → fade → off</code>, round the clock: the light climbs from dark to a midday look, holds it, and fades back to dark. Each ramp can carry up to six colour points <code>{at, level, k, color?}</code> (a cool blue dawn, a red dusk). Level, mireds and RGB are interpolated with a monotone cubic, so the curve never overshoots. One <code>scale</code> lowers the whole day's height without moving its times or colours, and each output can take a share (<code>gain</code>). Each kind shows what it can: white the level, CCT the Kelvin clamped to its range, RGB and ARGB the colour, RGBW the colour with its common white moved to the W channel.</li>
+              <li><b>Timer</b> (relays, valves). Up to four on/off windows a day. On the server a time may lean on a curve ("an hour before sunrise"); it is resolved to plain times when compiled, so CO2 follows the light when the light's times change.</li>
+              <li><b>The node runs them.</b> The server compiles a home's programs into each node's retained config (<code>programs</code>, <code>output.program</code>, and the home's zone as a POSIX <code>tz</code>), at most four per node. <code>ul_program</code> works out each output's look every two seconds and hands it to <code>ul_core</code>, so a tank keeps its day through a server or Wi-Fi outage. Program steps aren't written to flash and are published at most once a minute unless the look jumps.</li>
+              <li><b>People still win, briefly.</b> A manual change holds the output until the program's next corner (at most 3 h), then the program takes back over with a short fade; "Resume" ends the hold at once; "Take off program" stops following until resumed. A live slider holds for 10 s. The node reports <code>auto</code> and <code>manual_until</code> in state.</li>
+              <li><b>One reference, three ports.</b> <code>contracts/tools/program.py</code> is the definition; it writes shared vectors that the firmware (<code>ul_program_logic.c</code>), server and web (<code>program.js</code>, which draws the editor's preview) test against.</li>
+            </ul>
+            Curves are universal: any light in any room can follow one. The aquarium panel is just their first home.</div>
+          <div class="callout" id="systems"><b>Systems: an aquarium panel.</b> A <em>system</em> groups one setup's outputs with a role each (light, CO2, pump, air, heater, valve, feeder) and gets its own page next to the rooms. Members leave their room's toggle, so switching off the living room never touches the tank. The aquarium panel shows the daylight curve with its editor and the one brightness slider, each light following or held, the CO2 and pump timers (optionally tied to the curve), and the feeder: slots left, feeds today against the cap, the next feed, faults in plain words, <em>Loaded</em> and <em>Clear fault</em>, a 14-day log, and the feeding schedule for owners. There is deliberately no "feed now".</div>
         </div>
 
         <div class="sub" id="contract">
@@ -750,7 +760,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
           <p>The firmware is a slim <code>main</code> plus a <code>components/</code> directory where each feature, driver, protocol or diagnostic is its own ESP-IDF component. A component that a profile doesn't need isn't compiled at all.</p>
           <div class="panel layers" aria-label="Firmware layers">
             <div class="layer"><div class="lname"><b>main</b><span>boot order only</span></div><div class="mods"><span class="mod">app_main.c</span></div></div>
-            <div class="layer"><div class="lname"><b>Services</b><span>protocols and control</span></div><div class="mods"><span class="mod">ul_wifi</span><span class="mod">ul_provision</span><span class="mod">ul_mqtt</span><span class="mod">ul_ota</span><span class="mod">ul_fx</span><span class="mod">ul_live</span><span class="mod later">ul_espnow</span></div></div>
+            <div class="layer"><div class="lname"><b>Services</b><span>protocols and control</span></div><div class="mods"><span class="mod">ul_wifi</span><span class="mod">ul_provision</span><span class="mod">ul_mqtt</span><span class="mod">ul_ota</span><span class="mod">ul_fx</span><span class="mod">ul_live</span><span class="mod">ul_program</span><span class="mod later">ul_espnow</span></div></div>
             <div class="layer"><div class="lname"><b>Diagnostics</b><span>health and testing</span></div><div class="mods"><span class="mod">ul_health</span><span class="mod">ul_selftest</span></div></div>
             <div class="layer-arrow">↓ use the device model, never a driver directly</div>
             <div class="layer"><div class="lname"><b>Core</b><span>the device model</span></div><div class="mods"><span class="mod core">ul_core</span><span class="mod core">ul_board</span></div></div>
@@ -791,6 +801,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
     ├── ul_ota/             signed OTA with rollback
     ├── ul_fx/              effect building blocks, palettes, clips
     ├── ul_live/            live frame receiver (DDP)
+    ├── ul_program/         daylight curves and timers on the node's clock
     ├── ul_health/          metrics, reset reasons, core dumps
     └── ul_selftest/        bring-up self-test (factory profile)</code></pre>
         </div>
@@ -1527,7 +1538,8 @@ docs/        this blueprint, decisions</code></pre>
               <tr><td>Four v5 configs target the original ESP32. Are any still in service?</td><td>A third chip to support</td><td>No. Those nodes are rebuilt on C3; only C3 and C6 are supported</td><td><span class="tag keep">Decided</span></td></tr>
               <tr><td>Stepper header and 4-layer stackup?</td><td>Pin budget, cost, ground plane under the buck</td><td>Liked, not decided</td><td><span class="tag rework">Open</span></td></tr>
               <tr><td>Fish feeder schedule: on the node or the server?</td><td>Overfeeding can kill a tank</td><td>On the node, with a daily count in flash and firmware limits no config can raise (see <a href="#feeder">Fish feeder</a>)</td><td><span class="tag keep">Decided</span></td></tr>
-              <tr><td>An aquarium (or appliance) panel beside rooms?</td><td>Feeders, CO2, pumps and valves aren't lights and need their own view: feed log, slots left, faults, schedules</td><td>Leaning: a per-device panel drawn from caps, starting with the feeder; not decided</td><td><span class="tag rework">Open</span></td></tr>
+              <tr><td>An aquarium (or appliance) panel beside rooms?</td><td>Feeders, CO2, pumps and valves aren't lights and need their own view: feed log, slots left, faults, schedules</td><td>A <em>system</em> (see <a href="#systems">Systems</a>): an aquarium panel with members by role, out of the room toggles. Lights and timers follow node-run programs (see <a href="#programs">Programs</a>); other kinds of panel can follow the same model</td><td><span class="tag keep">Decided</span></td></tr>
+              <tr><td>rgbcct outputs on a daylight curve</td><td>The reference gives them a Kelvin and a colour but no white level, so their white pair keeps whatever it last had</td><td>Not used yet (the tank is CCT plus a separate strip); decide how to mix both before an rgbcct light follows a curve</td><td><span class="tag rework">Open</span></td></tr>
               <tr><td>Commit the <code>research/</code> screenshots (34 MB)?</td><td>Repo size forever</td><td>Keep one or two references in the repo, the rest outside it</td><td><span class="tag rework">Open</span></td></tr>
             </tbody>
           </table>

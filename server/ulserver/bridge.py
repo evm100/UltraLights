@@ -19,7 +19,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from . import contracts, ota
+from . import programs as pg
 from .config import Settings
+from .feeders import feeder_events
 from .hub import Hub
 from .models import AuditLog, Node, Output
 from .views import target
@@ -148,6 +150,9 @@ class Bridge:
                 o = (await db.execute(select(Output).where(Output.node_id == node.id, Output.key == out))).scalar_one_or_none()
                 if o is None:
                     return
+                if o.kind == "feeder":
+                    for action, detail in feeder_events(o.actual, doc):
+                        db.add(AuditLog(src="device", action=action, target=f"{dev}/{out}"[:64], detail=detail))
                 o.actual, o.actual_at = doc, now
                 node.last_seen = now
                 await db.commit()
@@ -211,7 +216,22 @@ class Bridge:
         await db.commit()
         if self.control:
             await self.control.load_node(db, node)
+            await self._hand_over(node)
         await self._push_device(db, node)
+
+    async def _hand_over(self, node: Node) -> None:
+        """Outputs that follow a program but were never told so (they appeared after the program
+        was saved, e.g. a node reporting for the first time) get set auto: true."""
+        assert self.control is not None
+        for (dev, out), _f in list(pg.INDEX.follow.items()):
+            if dev != node.device_id:
+                continue
+            o = self.control.outputs.get((dev, out))
+            if o is not None and "auto" not in o.desired:
+                try:
+                    await self.control.set(dev, out, {"auto": True}, "device")
+                except Exception as e:  # noqa: BLE001 - best effort; the next sync retries
+                    log.info("hand-over of %s/%s to its program failed: %s", dev, out, e)
 
     async def _push_device(self, db: AsyncSession, node: Node) -> None:
         outs = list((await db.execute(select(Output).where(Output.node_id == node.id))).scalars())

@@ -17,7 +17,7 @@ from .control import STATE_FIELDS, Control, ControlError
 from .models import AuditLog, Node, Output, Room, Scene, SceneRun
 from .views import target
 
-NOT_IN_SCENES = frozenset({"solenoid", "motion"})  # valves only open for a set time; sensors are inputs
+NOT_IN_SCENES = frozenset({"solenoid", "motion", "feeder"})  # valves only open for a set time; sensors are inputs; feeders feed on their own
 SCENE_FIELDS = ("on", "level", "cct", "color", "white", "effect", "mode")
 FIELD_CAP = {"level": "level", "cct": "cct", "color": "color", "white": "white", "effect": "effect", "mode": "mode"}
 

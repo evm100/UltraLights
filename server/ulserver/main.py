@@ -7,13 +7,14 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from . import db as dbm
-from .api import admin, auth, builds, devices, enroll_api, homes, ota, scenes, schedules, worker, ws
+from .api import admin, auth, builds, devices, enroll_api, homes, ota, programs, scenes, schedules, worker, ws
 from .bridge import Bridge
 from .config import get_settings
 from .control import Control
 from .enroll import RateLimiter, write_crl
 from .hub import Hub
 from .pki import DevicePKI
+from .sync import load_index
 
 log = logging.getLogger("ul")
 
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.internal_hosts = {"127.0.0.1", "::1"}
     async with sm() as db:
         await control.load_all(db)
+        await load_index(db)
         if pki.initialized:
             await write_crl(db, pki)
         else:
@@ -72,6 +74,7 @@ def create_app() -> FastAPI:
     app.include_router(homes.router)
     app.include_router(scenes.router)
     app.include_router(schedules.router)
+    app.include_router(programs.router)
     app.include_router(admin.router)
     app.include_router(builds.router)
     app.include_router(worker.router)

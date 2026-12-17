@@ -13,6 +13,8 @@
   import { usableCaps } from "../lib/access.js";
   import Valve from "../components/Valve.svelte";
   import Cycle from "../components/Cycle.svelte";
+  import { holdOf, holdText } from "../lib/systems.js";
+  import { homesState } from "../lib/homes.svelte.js";
 
   let { dev, out } = $props();
 
@@ -102,6 +104,9 @@
     if (lit.length < 2) return lit[0] ?? "var(--faint)";
     return `conic-gradient(${[...lit, lit[0]].join(", ")})`;
   });
+  // Following a daylight curve or timer, held by a manual change, or taken off it.
+  let prog = $derived(combined ? null : holdOf(o));
+  let zone = $derived(homesState.list.find((h) => h.id === device?.home_id)?.timezone);
   let title = $derived(combined ? device?.name : (o?.name ?? out));
   let subtitle = $derived(combined ? (part ? part.name : `All ${parts.length} parts`) : (device?.name ?? dev));
 </script>
@@ -121,6 +126,17 @@
   {#if !o}
     <p class="muted center">This output isn't available.</p>
   {:else}
+    {#if prog}
+      <div class="prog" class:held={prog.mode !== "program"}>
+        <span>{holdText(prog, zone)}</span>
+        {#if prog.mode !== "program"}
+          <button class="btn sm" disabled={!device.online} onclick={() => sendSet(dev, out, { auto: true })}>Resume</button>
+        {:else}
+          <button class="btn ghost sm" disabled={!device.online} onclick={() => sendSet(dev, out, { auto: false })}>Take off program</button>
+        {/if}
+        {#if o.system != null}<a class="small" href={`#/systems/${o.system}`}>Panel</a>{/if}
+      </div>
+    {/if}
     <section class="main">
       {#if caps.includes("onoff")}
         <button class="pill" class:on onclick={toggle} disabled={!device.online}>{on ? "ON" : "OFF"}</button>
@@ -244,4 +260,7 @@
   .ring { color: #fff; }
   .ring svg { filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8)); }
   .center { text-align: center; margin-top: 30vh; }
+  .prog { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; margin: 0 auto 8px;
+    padding: 8px 14px; border-radius: 999px; background: rgba(0, 0, 0, 0.25); font-size: 0.85rem; color: var(--muted); }
+  .prog.held { color: var(--text); }
 </style>

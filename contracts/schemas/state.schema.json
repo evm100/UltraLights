@@ -29,6 +29,8 @@
         "skip": { "enum": ["empty", "fault", "day_cap", "too_soon", "busy"], "description": "Why the most recent due feed did not run. Absent once one runs." }
       }
     },
+    "auto": { "type": "boolean", "description": "Outputs with a program: the set's auto, as the device runs it (kept across reboots). While the program drives the output, src is program:<id>." },
+    "manual_until": { "type": "integer", "minimum": 0, "description": "With auto: a manual change holds until this unix time. Absent when the program is in charge." },
     "src": { "$ref": "common.schema.json#/$defs/src" },
     "seq": { "$ref": "common.schema.json#/$defs/seq" }
   }

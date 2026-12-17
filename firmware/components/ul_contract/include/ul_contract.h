@@ -41,6 +41,14 @@ bool ul_is_key(const char *s);
 bool ul_is_device_id(const char *s);
 bool ul_is_ipv4(const char *s);
 
+/*
+ * Daylight times (rise, full, fade, off; minutes after midnight) to the rise
+ * ramp, day and set ramp in minutes. 0, or -1 when they are not a valid day:
+ * each ramp at least 1 minute, the day may be 0, rise to off less than 24 h
+ * (contracts/tools/program.py spans()).
+ */
+int ul_daylight_spans(const uint16_t times[4], int spans[3]);
+
 /* ---- board descriptor and partition payload (strict) ---- */
 int ul_board_from_cjson(const cJSON *j, ul_board_desc_t *out, char *err, size_t errlen);
 cJSON *ul_board_to_cjson(const ul_board_desc_t *b);

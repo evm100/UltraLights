@@ -42,7 +42,9 @@
             "white": { "$ref": "common.schema.json#/$defs/level" },
             "effect": { "$ref": "set.schema.json#/$defs/effect" },
             "mode": { "$ref": "set.schema.json#/$defs/mode" },
-            "fade_ms": { "$ref": "common.schema.json#/$defs/fade_ms" }
+            "fade_ms": { "$ref": "common.schema.json#/$defs/fade_ms" },
+            "auto": { "type": "boolean", "description": "Outputs with a program: true alone hands the output back to it; false takes it off the program until auto is sent again. Absent: a manual change the program takes back at its next change (or after hold_min)." },
+            "hold_min": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Outputs with a program: how long a manual change holds, in minutes." }
           }
         }
       },

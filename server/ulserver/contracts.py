@@ -79,6 +79,17 @@ def ulboard() -> ModuleType:
 
 
 @lru_cache
+def program_tool() -> ModuleType:
+    """contracts/tools/program.py: reference program evaluation (daylight curves, timers)."""
+    return _load_tool("program")
+
+
+def is_valid_tz(tz: str) -> bool:
+    """A POSIX TZ string the config schema accepts."""
+    return is_valid("config", {"v": 1, "rev": 1, "outputs": [], "tz": tz})
+
+
+@lru_cache
 def chips() -> dict:
     return json.loads((_dir() / "chips.json").read_text())
 
@@ -169,6 +180,43 @@ def check_config(board: dict, config: dict) -> list[str]:
             if c and o["pixels"] > c.get("pixels", 0):
                 errors.append(f"output {k}: pixels {o['pixels']} > channel's {c.get('pixels')}")
         errors += _feeder_errors(o)
+    errors += _program_errors(config)
+    return errors
+
+
+PROGRAM_KINDS = {"daylight": {"white", "cct", "rgb", "rgbw", "rgbcct", "argb"}, "window": {"relay"}}
+
+
+def _program_errors(config: dict) -> list[str]:
+    """The firmware's program checks: ids unique, valid times and stops, outputs follow a
+    program of the config that fits their kind."""
+    r = program_tool()
+    errors: list[str] = []
+    progs: dict[str, str] = {}
+    for p in config.get("programs", []):
+        if p["id"] in progs:
+            errors.append(f"program {p['id']}: duplicate id")
+        typ = "daylight" if "daylight" in p else "window"
+        progs[p["id"]] = typ
+        if typ == "daylight":
+            d = p["daylight"]
+            if r.spans(d["times"]) is None:
+                errors.append(f"program {p['id']}: times out of order")
+            if not r.stops_ok(d.get("rise", [])) or not r.stops_ok(d.get("set", [])):
+                errors.append(f"program {p['id']}: stops out of order")
+        else:
+            why = r.windows_ok(p["window"])
+            if why:
+                errors.append(f"program {p['id']}: {why}")
+    for o in config["outputs"]:
+        ref = o.get("program")
+        if not ref:
+            continue
+        typ = progs.get(ref["id"])
+        if typ is None:
+            errors.append(f"output {o['key']}: program {ref['id']} is not in the config")
+        elif o["kind"] not in PROGRAM_KINDS[typ]:
+            errors.append(f"output {o['key']}: a {o['kind']} can't follow a {typ} program")
     return errors
 
 

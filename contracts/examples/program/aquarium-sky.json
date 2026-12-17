@@ -1,0 +1,8 @@
+{ "v": 1, "name": "Tank sky",
+  "daylight": {
+    "times": { "rise": "07:30", "full": "10:00", "fade": "18:00", "off": "21:00" },
+    "scale": 0.8,
+    "day": { "level": 1, "k": 5600 },
+    "rise": [ { "at": 0.25, "level": 0.08, "k": 15000, "color": [110, 140, 255] }, { "at": 0.6, "level": 0.45, "k": 9000 } ],
+    "set": [ { "at": 0.35, "level": 0.6, "k": 4000 }, { "at": 0.7, "level": 0.2, "k": 2200 }, { "at": 0.9, "level": 0.05, "k": 1500, "color": [255, 70, 25] } ] },
+  "targets": [ { "dev": "ul-1a2b3c", "out": "tank" }, { "dev": "ul-1a2b3c", "out": "tank_rgb", "gain": 0.6 } ] }

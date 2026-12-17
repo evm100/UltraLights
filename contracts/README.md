@@ -21,6 +21,8 @@ Rules:
 | `schemas/{info,status,config,set,state,live,cmd,evt,health}.schema.json` | MQTT payloads (`info` has a node and a bridge branch) |
 | `schemas/enroll-{request,response}.schema.json` | HTTPS enrollment |
 | `schemas/firmware-manifest.schema.json` | `manifest.json` inside a firmware package |
+| `schemas/{program,system}.schema.json` | Daylight curves and timers; systems (aquarium panels). Stored by the server, compiled into node configs |
+| `tools/program.py` | Reference program evaluation; `examples/vectors/program-eval.json` holds the cases every side tests |
 | `schemas/worker.schema.json` | Worker API: claimed job, progress report, ack (build worker; AI worker later) |
 | `chips.json` | Per-chip pin rules and limits for the builder and `ul_board` |
 | `tools/pins.py` | Reference pin check; `examples/board-rules/` hold expected results |
@@ -82,6 +84,20 @@ Overfeeding can kill an aquarium, so a feeder is not controlled like other outpu
 - No `set`, scene, room toggle or schedule can feed: the device refuses `set` for a feeder, it is not a light (grants and room toggles skip it), and there is no feed command. The only commands are `load` (the rotor was refilled; the device must be at PARK) and `clear_fault` (a person looked; the device then finds PARK, never feeding).
 - The device keeps today's count in flash and writes it before the rotor moves. It never feeds more than today's cap: changing the schedule or raising `max_per_day` after a feed takes effect tomorrow (lowering it applies at once). The firmware has its own ceiling and minimum gap (Kconfig, default 2 a day, 4 h apart) that no config can exceed. If the clock goes backwards or isn't set, it doesn't feed. A missed feed time is tried for 30 minutes and then skipped, never made up.
 - `state` adds `feeder`: `left` (loaded slots), `today`, `max_today`, `last` (Unix time), `fault` when one is latched and `skip` when the last due feed didn't run (`empty`, `fault`, `day_cap`, `too_soon`, `busy`). `on` is true only while the rotor moves. A fault (`not_at_park`, `switch_stuck`, `park_not_found`, `lost_steps`, `motor`, `storage`) stops all feeding until `clear_fault`.
+
+### Programs: daylight curves and timers that run on the node
+
+A program is something outputs follow by the clock: a **daylight curve** for lights, a **timer** for relays. The home's programs live on the server (`program` schema, REST); the server compiles the ones each node needs into that node's `config` (`programs`, plus `program` on each output that follows one, and `tz`). The node runs them itself, so an aquarium's day keeps going through a server outage or a Wi-Fi drop. The node needs a valid clock (SNTP): until it has one, outputs keep their saved state and `power_on`.
+
+- **Daylight curve.** Four local times round the clock: `rise` (lights start up from off), `full` (the day look is reached), `fade` (they start down) and `off`. `day` is the look between full and fade; `rise` and `set` hold optional looks inside the two ramps (`at` is the fraction of the ramp). Each look has a level, a color temperature `k` (1000 to 20000 K) and optionally a `color` for color outputs. Level, temperature (in mireds) and color move along a monotone cubic through the looks, flat at both ends, so the light eases in and out without overshooting. `scale` multiplies every level: one control for the whole day's light. Each output takes its share with `gain`.
+- **How each kind shows a look:** white: level. cct: level and `k` clamped to its `cct_range`. rgb and argb: level and color (`color`, or `k`'s blackbody color: bluish above 6500 K, orange-red below 2000 K). rgbcct: both. rgbw: the color with its common white part moved to the white channel. A warm/cool fixture and an RGB strip on one curve therefore give a cool blue dawn, a neutral day and a red dusk together.
+- **Timer.** Up to four `[on, off]` windows (crossing midnight if off is earlier). On the server, a time may be relative to a daylight curve (`{"program": 3, "at": "rise", "offset_min": -60}`: CO2 on an hour before the lights). The server resolves it when it compiles, and recompiles when the curve changes.
+- **Following and holding.** An output follows its program while its `set` says `auto: true`. A manual change from the UI keeps `auto` and adds `manual_until` (unix time): the change holds until then, and then the program takes back over. By default this is the program's next corner (rise, full, fade, off, or a timer edge), and never more than 3 h. The time is absolute, so a retained `set` replayed after a reboot can't hold it longer. `auto: false` takes the output off its program until `auto` is sent again. `live` messages hold for 10 s on the device, so a dragged slider isn't fought by the program. `state` reports `auto` and `manual_until`, and `src` is `program:<id>` while the program drives. The node saves `auto` and `manual_until` with the output's state, so it keeps following after a reboot without the server. Program-driven changes are published at most once a minute, plus every on/off change. They are not saved to flash, because the program can always recompute them.
+- `examples/vectors/program-eval.json` pins down the math (from `tools/program.py`). Firmware, server and web test against it.
+
+### Systems: an aquarium panel
+
+A `system` (REST, stored by the server) groups outputs that work together under one panel instead of a room's tiles: an aquarium's lights, CO2, pumps and feeder. Each member has a role (light, co2, pump, air, heater, valve, feeder, other) for the panel's layout. Members are left out of room toggles. The panel shows and edits the programs its members follow, and the feeder's schedule.
 
 ## Bridges
 

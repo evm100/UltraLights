@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lights.evm100.org/contracts/v1/system.schema.json",
+  "title": "System (REST /api/homes/{id}/systems, stored by the server)",
+  "description": "Equipment that works together and gets its own panel instead of a room's tiles: an aquarium's lights, CO2, pumps and feeder. Its outputs stay out of room toggles, so switching a room's lights never touches them. The panel shows the programs its outputs follow. An output belongs to at most one system.",
+  "type": "object",
+  "required": ["v", "name", "kind", "members"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+    "kind": { "enum": ["aquarium"], "description": "Which panel draws it." },
+    "room_id": { "type": ["integer", "null"], "description": "Where it is (shown on the home page with that room); null = no room." },
+    "members": {
+      "type": "array", "maxItems": 24,
+      "items": {
+        "type": "object", "required": ["dev", "out", "role"], "additionalProperties": false,
+        "properties": {
+          "dev": { "$ref": "common.schema.json#/$defs/device_id" },
+          "out": { "$ref": "common.schema.json#/$defs/key" },
+          "role": { "enum": ["light", "co2", "pump", "air", "heater", "valve", "feeder", "other"], "description": "What it does in the system, for the panel's layout and icons. light: a light; feeder: a feeder output; the rest: relays and valves." }
+        }
+      }
+    }
+  }
+}

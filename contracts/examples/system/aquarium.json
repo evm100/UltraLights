@@ -1,0 +1,7 @@
+{ "v": 1, "name": "Living room tank", "kind": "aquarium", "room_id": 2,
+  "members": [
+    { "dev": "ul-1a2b3c", "out": "tank", "role": "light" },
+    { "dev": "ul-1a2b3c", "out": "tank_rgb", "role": "light" },
+    { "dev": "ul-1a2b3c", "out": "co2", "role": "co2" },
+    { "dev": "ul-1a2b3c", "out": "pump", "role": "pump" },
+    { "dev": "ul-1a2b3c", "out": "feeder", "role": "feeder" } ] }

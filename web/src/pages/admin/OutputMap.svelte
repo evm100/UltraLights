@@ -7,10 +7,10 @@
   const ROLES = {
     white: ["w"], cct: ["warm", "cool"], rgb: ["r", "g", "b"], rgbw: ["r", "g", "b", "w"],
     rgbcct: ["r", "g", "b", "warm", "cool"], argb: ["data"], relay: ["coil"], solenoid: ["coil"], motion: ["in"],
-    cycle: ["press"],
+    cycle: ["press"], feeder: ["motor"],
   };
-  const TYPE_FOR_ROLE = { w: "pwm", warm: "pwm", cool: "pwm", r: "pwm", g: "pwm", b: "pwm", data: "argb", coil: "switch", in: "motion", press: "servo" };
-  const KIND_NAMES = { white: "White", cct: "Dual white (CCT)", rgb: "RGB", rgbw: "RGBW", rgbcct: "RGB + CCT", argb: "ARGB strip", relay: "Relay", solenoid: "Solenoid", motion: "Motion", cycle: "Button cycler (servo)" };
+  const TYPE_FOR_ROLE = { w: "pwm", warm: "pwm", cool: "pwm", r: "pwm", g: "pwm", b: "pwm", data: "argb", coil: "switch", in: "motion", press: "servo", motor: "feeder" };
+  const KIND_NAMES = { white: "White", cct: "Dual white (CCT)", rgb: "RGB", rgbw: "RGBW", rgbcct: "RGB + CCT", argb: "ARGB strip", relay: "Relay", solenoid: "Solenoid", motion: "Motion", cycle: "Button cycler (servo)", feeder: "Fish feeder" };
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
   let editing = $state(false);
@@ -46,7 +46,13 @@
     if (o.kind === "solenoid") c.max_on_ms = Number(o.max_on_ms);
     if (o.max_level && Number(o.max_level) < 1) c.max_level = Number(o.max_level);
     if (o.min_duty && Number(o.min_duty) > 0) c.min_duty = Number(o.min_duty);
-    if (o.power_on && o.power_on !== "last") c.power_on = o.power_on;
+    if (o.power_on && o.power_on !== "last" && o.kind !== "feeder") c.power_on = o.power_on;
+    // Set elsewhere (the feeding schedule, a program): kept as they are.
+    if (o.kind === "feeder") {
+      if (o.feed_times?.length) c.feed_times = o.feed_times;
+      if (o.max_per_day) c.max_per_day = o.max_per_day;
+    }
+    if (o.program) c.program = o.program;
     return c;
   }
   async function save(outputs) {

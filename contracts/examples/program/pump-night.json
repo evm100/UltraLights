@@ -1,0 +1,3 @@
+{ "v": 1, "name": "Air pump at night",
+  "window": { "windows": [ { "on": "22:00", "off": "06:00" } ] },
+  "targets": [ { "dev": "ul-1a2b3c", "out": "pump" } ] }

@@ -19,6 +19,8 @@ os.environ["UL_PUBLIC_HOST"] = "lights.test"
 os.environ["UL_BRIDGE_ENABLED"] = "false"
 os.environ["UL_COOKIE_SECURE"] = "false"
 os.environ["UL_ENROLL_RATE_PER_MIN"] = "1000"
+# Homes start without a zone in tests, so the "needs a time zone" paths stay covered.
+os.environ["UL_DEFAULT_TIMEZONE"] = ""
 
 SERVER = Path(__file__).resolve().parents[1]
 REPO = SERVER.parent

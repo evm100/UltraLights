@@ -22,6 +22,7 @@ from ..db import get_db
 from ..models import AuditLog, Home, Schedule
 from ..schedule_times import next_event
 from ..security import Auth, require_auth, src_for
+from ..sync import sync_home
 
 router = APIRouter(prefix="/api")
 UTC = dt.timezone.utc
@@ -74,7 +75,8 @@ class PlaceIn(BaseModel):
 
 
 @router.put("/homes/{hid}/place")
-async def put_place(hid: int, body: PlaceIn, auth: Auth = Depends(require_auth), db: AsyncSession = Depends(get_db)) -> dict:
+async def put_place(hid: int, body: PlaceIn, request: Request, auth: Auth = Depends(require_auth),
+                    db: AsyncSession = Depends(get_db)) -> dict:
     """Time zone (needed for schedules) and, optionally, location (for sunrise and sunset)."""
     _require(auth, hid, MANAGE)
     h = await _home(db, hid)
@@ -84,10 +86,14 @@ async def put_place(hid: int, body: PlaceIn, auth: Auth = Depends(require_auth),
         raise HTTPException(422, {"error": "invalid", "detail": f"unknown time zone {body.timezone!r}"}) from None
     if (body.latitude is None) != (body.longitude is None):
         raise HTTPException(422, {"error": "invalid", "detail": "give both latitude and longitude, or neither"})
+    changed_tz = h.timezone != body.timezone
     h.timezone, h.latitude, h.longitude = body.timezone, body.latitude, body.longitude
     db.add(AuditLog(src=src_for(auth), action="home_place_set", target=f"home:{hid}",
                     detail={"timezone": body.timezone, "location": body.latitude is not None}))
     await db.commit()
+    if changed_tz:
+        # Nodes keep time for programs and feeders in the home's zone: send it to them.
+        await sync_home(db, request.app.state.control, request.app.state.hub, hid, src_for(auth))
     return {"ok": True}
 
 

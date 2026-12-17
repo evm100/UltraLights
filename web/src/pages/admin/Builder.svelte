@@ -29,7 +29,12 @@
   let busy = $state(false);
   let editing = $state(null);
 
-  const TYPES = [["pwm", "PWM"], ["argb", "ARGB strip"], ["switch", "Switch"], ["motion", "Motion"], ["servo", "Servo"]];
+  const TYPES = [["pwm", "PWM"], ["argb", "ARGB strip"], ["switch", "Switch"], ["motion", "Motion"], ["servo", "Servo"], ["feeder", "Fish feeder"]];
+  // A revolver fish feeder on a STEP/DIR/EN stepper driver plus a PARK switch: gpio is STEP.
+  // Defaults match the reference build; check microsteps and lug_steps at bring-up.
+  const FEEDER = { dir_gpio: 0, en_gpio: 0, home_gpio: 0, home_active_low: false, reverse: false, microsteps: 16,
+                   slots: 9, slot_steps: 20, lug_steps: 5, shake_steps: 3 };
+  const MICROSTEPS = [1, 2, 4, 8, 16, 32, 64];
   // A servo presses an appliance's own mode button: these are the defaults for a new row
   // (tune the angles and hold on the real thing). modes is edited as comma-separated text.
   const SERVO = { press_deg: 60, rest_deg: 90, hold_ms: 250, release_ms: 400, modesText: "on" };
@@ -40,7 +45,7 @@
     chip = board.chip;
     boardName = board.board ?? "";
     hwRev = board.hw_rev ?? "";
-    rows = (board.channels ?? []).map((c) => ({ hz: DEFAULT_HZ, pixels: 60, order: "GRB", chipset: "ws2812", active_low: false, invert: false, name: "", ...SERVO,
+    rows = (board.channels ?? []).map((c) => ({ hz: DEFAULT_HZ, pixels: 60, order: "GRB", chipset: "ws2812", active_low: false, invert: false, name: "", ...SERVO, ...FEEDER,
                                                 ...c, ...(c.modes ? { modesText: c.modes.join(", ") } : {}) }));
     resetOn = !!board.reset_button;
     resetGpio = board.reset_button?.gpio ?? CHIPS[chip].boot_button;
@@ -73,14 +78,15 @@
   }
 
   function nextId(type) {
-    const base = { pwm: "pwm", argb: "strip", switch: "sw", motion: "motion", servo: "servo" }[type];
+    const base = { pwm: "pwm", argb: "strip", switch: "sw", motion: "motion", servo: "servo", feeder: "feeder" }[type];
     for (let i = 1; ; i++) if (!rows.some((r) => r.id === `${base}${i}`)) return `${base}${i}`;
   }
 
   function add(type = "pwm") {
     const used = new Set(rows.map((r) => r.gpio));
-    const free = pinOptions(chip).find((p) => !p.note && !used.has(p.gpio) && p.gpio !== resetGpio);
-    rows.push({ id: nextId(type), name: "", type, gpio: free?.gpio ?? 0, hz: DEFAULT_HZ, pixels: 60, order: "GRB", chipset: "ws2812", active_low: false, invert: false, ...SERVO });
+    const frees = pinOptions(chip).filter((p) => !p.note && !used.has(p.gpio) && p.gpio !== resetGpio).map((p) => p.gpio);
+    const feeder = type === "feeder" ? { ...FEEDER, dir_gpio: frees[1] ?? 0, en_gpio: frees[2] ?? 0, home_gpio: frees[3] ?? 0 } : FEEDER;
+    rows.push({ id: nextId(type), name: "", type, gpio: frees[0] ?? 0, hz: DEFAULT_HZ, pixels: 60, order: "GRB", chipset: "ws2812", active_low: false, invert: false, ...SERVO, ...feeder });
   }
 
   let board = $derived.by(() => {
@@ -94,6 +100,11 @@
         c.press_deg = Number(r.press_deg); c.rest_deg = Number(r.rest_deg);
         c.hold_ms = Number(r.hold_ms); c.release_ms = Number(r.release_ms);
         c.modes = modeList(r.modesText);
+      }
+      if (r.type === "feeder") {
+        for (const k of ["dir_gpio", "en_gpio", "home_gpio", "microsteps", "slots", "slot_steps", "lug_steps", "shake_steps"]) c[k] = Number(r[k]);
+        if (r.home_active_low) c.home_active_low = true;
+        if (r.reverse) c.reverse = true;
       }
       return c;
     }) };
@@ -190,6 +201,17 @@
             <label class="mini" title="How long it holds the press, travel included">hold ms<input type="number" min="20" max="5000" bind:value={r.hold_ms} /></label>
             <label class="mini" title="Time back to rest before the next press">release ms<input type="number" min="50" max="5000" bind:value={r.release_ms} /></label>
             <label class="mini modes" title="The appliance's modes in button order, starting after off">modes<input bind:value={r.modesText} placeholder="white, color, alternating" /></label>
+          {:else if r.type === "feeder"}
+            {#each [["dir_gpio", "DIR"], ["en_gpio", "EN"], ["home_gpio", "PARK sw"]] as [k, n]}
+              <label class="mini" title={`Driver ${n} pin`}>{n}<select bind:value={r[k]}>{#each pins as p}<option value={p.gpio}>GPIO{p.gpio}{p.note ? " ⚠" : ""}</option>{/each}</select></label>
+            {/each}
+            <label class="mini" title="Microsteps set on the driver (TMC2209 MS pins open = 8)">µsteps<select bind:value={r.microsteps}>{#each MICROSTEPS as m}<option value={m}>{m}</option>{/each}</select></label>
+            <label class="mini" title="Food slots on the rotor">slots<input type="number" min="1" max="15" bind:value={r.slots} /></label>
+            <label class="mini" title="Full steps from one position to the next">slot steps<input type="number" min="4" max="400" bind:value={r.slot_steps} /></label>
+            <label class="mini" title="Full steps the switch reads pressed across the PARK lug (measure at bring-up)">lug<input type="number" min="1" max="7" bind:value={r.lug_steps} /></label>
+            <label class="mini" title="Shake amplitude in full steps (0 = none)">shake<input type="number" min="0" max="4" bind:value={r.shake_steps} /></label>
+            <label class="mini chk" title="Pressed reads low (NO contact to GND)"><input type="checkbox" bind:checked={r.home_active_low} />switch low</label>
+            <label class="mini chk" title="Swap DIR so forward reaches slot 1 after PARK"><input type="checkbox" bind:checked={r.reverse} />reverse</label>
           {:else}
             <label class="mini chk"><input type="checkbox" bind:checked={r.active_low} />active low</label>
           {/if}
@@ -202,6 +224,7 @@
       <button class="btn sm" onclick={() => add("argb")}>+ Strip</button>
       <button class="btn sm" onclick={() => add("switch")}>+ Switch</button>
       <button class="btn sm" onclick={() => add("servo")}>+ Servo</button>
+      <button class="btn sm" onclick={() => add("feeder")}>+ Feeder</button>
     </div>
 
     <div class="row">

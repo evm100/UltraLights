@@ -106,6 +106,9 @@ async def update_output(db: AsyncSession, control: Control, hub: Hub, node: Node
             else:
                 entry[k] = v
         cfg = {"v": 1, "rev": node.config_rev + 1, "outputs": outputs}
+        for k in ("tz", "programs"):  # compiled from the home's programs (sync.py): carried over
+            if node.config and k in node.config:
+                cfg[k] = node.config[k]
         errs = contracts.check_config(node.board or {}, cfg)
         if errs:
             raise ManageError(422, "config_invalid", "; ".join(errs))

@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/var/lib/ultralights")
 
     contracts_dir: Path = REPO_ROOT / "contracts"
+
+    # Time zone (IANA) a new home starts with; owners can change it under Settings → Place.
+    # Empty = none (the owner must set one before schedules, curves or feed times work).
+    default_timezone: str = "America/Los_Angeles"
     # Profiles the build worker can build (firmware/profiles/<name>.defaults in this checkout).
     firmware_profiles_dir: Path = REPO_ROOT / "firmware" / "profiles"
 

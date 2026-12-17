@@ -1,0 +1,16 @@
+{ "v": 1, "rev": 7, "tz": "PST8PDT,M3.2.0,M11.1.0",
+  "programs": [
+    { "id": "p3", "daylight": {
+        "times": { "rise": "07:30", "full": "10:00", "fade": "18:00", "off": "21:00" },
+        "scale": 0.8,
+        "day": { "level": 1, "k": 5600 },
+        "rise": [ { "at": 0.25, "level": 0.08, "k": 15000, "color": [110, 140, 255] }, { "at": 0.6, "level": 0.45, "k": 9000 } ],
+        "set": [ { "at": 0.35, "level": 0.6, "k": 4000 }, { "at": 0.7, "level": 0.2, "k": 2200 }, { "at": 0.9, "level": 0.05, "k": 1500, "color": [255, 70, 25] } ] } },
+    { "id": "p4", "window": [ ["06:30", "20:00"] ] }
+  ],
+  "outputs": [
+    { "key": "tank", "kind": "cct", "name": "Tank light", "channels": { "warm": "tank_warm", "cool": "tank_cool" }, "max_level": 0.8, "program": { "id": "p3" } },
+    { "key": "tank_rgb", "kind": "argb", "name": "Tank RGB", "channels": { "data": "tank_rgb" }, "pixels": 60, "program": { "id": "p3", "gain": 0.6 } },
+    { "key": "co2", "kind": "relay", "name": "CO2", "channels": { "coil": "co2" }, "power_on": "off", "program": { "id": "p4" } },
+    { "key": "pump", "kind": "relay", "name": "Filter pump", "channels": { "coil": "pump" }, "power_on": "on" },
+    { "key": "feeder", "kind": "feeder", "name": "Feeder", "channels": { "motor": "feeder" }, "feed_times": ["08:30"], "max_per_day": 1 } ] }

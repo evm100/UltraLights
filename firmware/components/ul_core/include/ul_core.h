@@ -31,6 +31,7 @@ typedef enum {
     UL_EV_MQTT_DOWN,
     UL_EV_BUTTON,           /* data: ul_btn_action_t */
     UL_EV_ERROR,            /* data: ul_error_t, published as an evt error */
+    UL_EV_PROGRAM,          /* programs or an output's auto/hold changed: re-evaluate programs now */
 } ul_event_id_t;
 
 typedef struct {
@@ -87,12 +88,12 @@ typedef struct {
     esp_err_t (*press)(void *ctx);
     /*
      * feeder: the output now using this channel, or def = NULL when none does
-     * (then it must never feed). tz is the config's POSIX time zone ("" = none).
-     * Copy what you need; called with ul_core's lock held, so don't call back.
-     * The driver keeps its own schedule and decides every feed itself: nothing
-     * in ul_core can make it feed.
+     * (then it must never feed). ul_core has already set the process time zone
+     * (TZ) from the config, so localtime_r gives local time. Copy what you need;
+     * called with ul_core's lock held, so don't call back. The driver keeps its
+     * own schedule and decides every feed itself: nothing in ul_core can make it feed.
      */
-    void (*feeder_setup)(void *ctx, const ul_output_def_t *def, const char *tz);
+    void (*feeder_setup)(void *ctx, const ul_output_def_t *def);
     /* feeder: load or clear_fault. NULL = done, else an error code for cmd_result ("busy", ...). */
     const char *(*feeder_cmd)(void *ctx, ul_op_t op);
 } ul_channel_ops_t;
@@ -125,6 +126,9 @@ const char *ul_core_config_error(void);
 
 /*
  * Apply a set (live = false) or live (live = true) message to an output.
+ * An output following its program (auto, no manual_until ahead, clock valid)
+ * keeps showing the program: only seq, auto and manual_until are taken.
+ * A live message on an auto output holds the program off for 10 s.
  * ESP_OK applied, ESP_ERR_INVALID_STATE stale seq, ESP_ERR_NOT_FOUND no such output.
  */
 esp_err_t ul_core_apply(const char *key, const ul_state_msg_t *msg, bool live);
@@ -153,6 +157,36 @@ const char *ul_core_feeder_cmd(const char *key, ul_op_t op);
 
 /* Blink one output (key) or all of them (NULL) for ms, then restore. */
 esp_err_t ul_core_identify(const char *key, uint32_t ms);
+
+/* ---------- programs (ul_program) ---------- */
+
+/* Unix time before which the clock was never set (as ul_wifi's SNTP check). */
+#define UL_TIME_VALID 1700000000
+
+/* The clock has been set (SNTP, or kept across a soft reset). Local time follows the config's tz. */
+bool ul_core_clock_valid(void);
+
+/* Output idx's definition and the program it follows. false if it has none. */
+bool ul_core_output_program(int idx, ul_output_def_t *def, ul_program_t *prog);
+
+typedef struct {
+    uint32_t fade_ms;       /* a step of a running program: about a tick long, so it moves smoothly */
+    uint32_t takeover_ms;   /* the program takes the output (back) after a manual change: a short fade */
+    bool publish;           /* post state even without an on/off change (the service's rate limit) */
+} ul_program_drive_t;
+
+/*
+ * Show a program's look (ul_program_render) on output idx, if the output
+ * follows its program right now: auto, the clock valid, no manual hold (set
+ * manual_until, or the 10 s after a live message), not identifying. Ends an
+ * expired manual_until first. The state's src becomes program:<id>. Never
+ * saved to flash: the program can always recompute it. State is posted on an
+ * on/off change, when the program takes over, and when o->publish asks.
+ * *posted (may be NULL) tells whether it was.
+ * ESP_OK driven (or already showing it), ESP_ERR_INVALID_STATE not following
+ * now, ESP_ERR_NOT_FOUND no such output or no program.
+ */
+esp_err_t ul_core_program_drive(int idx, const ul_state_msg_t *look, const ul_program_drive_t *o, bool *posted);
 
 /* Erase saved state and config (factory reset helper). */
 esp_err_t ul_core_forget(void);

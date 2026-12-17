@@ -51,6 +51,7 @@ INPUT_KINDS = frozenset({"motion"})  # sensors are watched, never driven
 FIELD_ABILITY: dict[str, str] = {
     "on": CONTROL, "level": CONTROL, "fade_ms": CONTROL, "mode": CONTROL,
     "color": COLOR, "white": COLOR, "cct": COLOR, "effect": COLOR,
+    "auto": CONTROL, "hold_min": CONTROL,  # outputs that follow a program
 }
 
 

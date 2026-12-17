@@ -32,7 +32,15 @@
       "description": "feeder only: local times (config tz) at which the device feeds itself. Empty = never. At most max_per_day entries, at least 4 h apart including across midnight; the device rejects the config otherwise. There is no other way to make a feeder feed."
     },
     "max_per_day": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "feeder only: most feeds in one local day, counted on the device and kept across reboots. The firmware may cap it lower. Once a feed has happened today, a higher value takes effect tomorrow; a lower one at once." },
-    "slots": { "type": "integer", "minimum": 1, "maximum": 15, "description": "feeder only: the motor channel's food slots, set by the device in info. Ignored in config." }
+    "slots": { "type": "integer", "minimum": 1, "maximum": 15, "description": "feeder only: the motor channel's food slots, set by the device in info. Ignored in config." },
+    "program": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/key", "description": "One of the config's programs: a daylight curve for a light (white, cct, rgb, rgbw, rgbcct, argb), a timer (window) for a relay." },
+        "gain": { "$ref": "program.schema.json#/$defs/gain", "description": "daylight only: this output's share of the curve's level." }
+      },
+      "description": "The program this output follows while its set says auto. Set by the server from the home's programs, never by hand in the output map."
+    }
   },
   "allOf": [
     { "if": { "properties": { "kind": { "const": "solenoid" } } }, "then": { "required": ["max_on_ms"] } },

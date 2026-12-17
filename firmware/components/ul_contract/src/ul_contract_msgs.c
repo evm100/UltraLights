@@ -82,6 +82,260 @@ static bool is_tz(const char *s)
     return true;
 }
 
+
+/*
+ * A float as the shortest decimal that reads back as the same float, so
+ * 0.08f prints as 0.08 and not 0.079999998211860657 (configs are kept in NVS).
+ */
+static double fnum(float f)
+{
+    char b[24];
+    for (int p = 6; p <= 9; p++) {
+        snprintf(b, sizeof(b), "%.*g", p, (double)f);
+        double d = strtod(b, NULL);
+        if ((float)d == f) {
+            return d;
+        }
+    }
+    return (double)f;
+}
+
+static void add_hhmm(cJSON *arr_or_obj, const char *k, uint16_t m)
+{
+    char t[6];
+    snprintf(t, sizeof(t), "%02u:%02u", (unsigned)(m / 60 % 24), (unsigned)(m % 60));
+    if (k) {
+        cJSON_AddStringToObject(arr_or_obj, k, t);
+    } else {
+        cJSON_AddItemToArray(arr_or_obj, cJSON_CreateString(t));
+    }
+}
+
+static int rgb_from_cjson(const cJSON *col, uint8_t out[3], jerr_t *e)
+{
+    if (!cJSON_IsArray(col) || cJSON_GetArraySize(col) != 3) {
+        return j_fail(e, "'color' must be [r, g, b]");
+    }
+    for (int i = 0; i < 3; i++) {
+        const cJSON *x = cJSON_GetArrayItem(col, i);
+        if (!cJSON_IsNumber(x) || x->valuedouble != floor(x->valuedouble) || x->valuedouble < 0 ||
+            x->valuedouble > 255) {
+            return j_fail(e, "'color' values must be 0-255");
+        }
+        out[i] = (uint8_t)x->valuedouble;
+    }
+    return J_OK;
+}
+
+/* ---------- programs (contracts program $defs/device_program) ---------- */
+
+static const char *const ANCHORS[] = {"rise", "full", "fade", "off"};
+
+int ul_daylight_spans(const uint16_t t[4], int sp[3])
+{
+    int r = ((int)t[1] - (int)t[0] + 1440) % 1440;
+    int p = ((int)t[2] - (int)t[1] + 1440) % 1440;
+    int s = ((int)t[3] - (int)t[2] + 1440) % 1440;
+    if (r < 1 || s < 1 || r + p + s > 1439) {
+        return -1;
+    }
+    if (sp) {
+        sp[0] = r;
+        sp[1] = p;
+        sp[2] = s;
+    }
+    return 0;
+}
+
+/* level, k and color of a look or a stop (the stop's own fields sit beside at). */
+static int look_from_cjson(const cJSON *o, ul_look_t *l, const char *pid, jerr_t *e)
+{
+    if (!cJSON_IsObject(o)) {
+        return j_fail(e, "program %s: a look must be an object", pid);
+    }
+    double f;
+    long long v;
+    if (j_num(o, "level", 0, 1, &f, true, e) < 0) {
+        return J_BAD;
+    }
+    l->level = (float)f;
+    if (j_int(o, "k", 1000, 20000, &v, true, e) < 0) {
+        return J_BAD;
+    }
+    l->k = (uint16_t)v;
+    const cJSON *col = cJSON_GetObjectItemCaseSensitive(o, "color");
+    if (col) {
+        if (rgb_from_cjson(col, l->color, e) < 0) {
+            return J_BAD;
+        }
+        l->has_color = true;
+    }
+    return J_OK;
+}
+
+static int stops_from_cjson(const cJSON *arr, ul_prog_stop_t *st, uint8_t *n, const char *what,
+                            const char *pid, jerr_t *e)
+{
+    if (!arr) {
+        return J_OK;
+    }
+    if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) > UL_PROG_STOPS) {
+        return j_fail(e, "program %s: '%s' must be at most %d stops", pid, what, UL_PROG_STOPS);
+    }
+    double prev = 0;
+    const cJSON *x;
+    cJSON_ArrayForEach(x, arr) {
+        double at;
+        if (!cJSON_IsObject(x)) {
+            return j_fail(e, "program %s: a %s stop must be an object", pid, what);
+        }
+        if (j_num(x, "at", 0, 1, &at, true, e) < 0) {
+            return J_BAD;
+        }
+        if (at <= 0 || at >= 1 || at <= prev) {
+            return j_fail(e, "program %s: %s stops need 0 < at < 1, increasing", pid, what);
+        }
+        prev = at;
+        ul_prog_stop_t *s = &st[(*n)++];
+        s->at = (float)at;
+        if (look_from_cjson(x, &s->look, pid, e) < 0) {
+            return J_BAD;
+        }
+    }
+    return J_OK;
+}
+
+static int program_from_cjson(const cJSON *o, ul_program_t *p, jerr_t *e)
+{
+    memset(p, 0, sizeof(*p));
+    if (!cJSON_IsObject(o)) {
+        return j_fail(e, "a program must be an object");
+    }
+    if (j_str(o, "id", p->id, sizeof(p->id), true, ul_is_key, e) < 0) {
+        return J_BAD;
+    }
+    const cJSON *dl = cJSON_GetObjectItemCaseSensitive(o, "daylight");
+    const cJSON *win = cJSON_GetObjectItemCaseSensitive(o, "window");
+    if (!dl == !win) {
+        return j_fail(e, "program %s needs exactly one of daylight and window", p->id);
+    }
+    if (dl) {
+        p->type = UL_PROG_DAYLIGHT;
+        const cJSON *times = cJSON_GetObjectItemCaseSensitive(dl, "times");
+        if (!cJSON_IsObject(dl) || !cJSON_IsObject(times)) {
+            return j_fail(e, "program %s: daylight needs 'times'", p->id);
+        }
+        for (int i = 0; i < 4; i++) {
+            char t[6];
+            if (j_str(times, ANCHORS[i], t, sizeof(t), true, NULL, e) < 0) {
+                return J_BAD;
+            }
+            int m = hhmm(t);
+            if (m < 0) {
+                return j_fail(e, "program %s: '%s' must be \"HH:MM\"", p->id, ANCHORS[i]);
+            }
+            p->times[i] = (uint16_t)m;
+        }
+        if (ul_daylight_spans(p->times, NULL) < 0) {
+            return j_fail(e, "program %s: times are not a day (ramps of 1 min or more, under 24 h)", p->id);
+        }
+        double f;
+        int r = j_num(dl, "scale", 0, 1, &f, false, e);
+        if (r < 0) {
+            return J_BAD;
+        }
+        p->scale = r == J_OK ? (float)f : 1.0f;
+        const cJSON *day = cJSON_GetObjectItemCaseSensitive(dl, "day");
+        if (!day) {
+            return j_fail(e, "program %s: daylight needs 'day'", p->id);
+        }
+        if (look_from_cjson(day, &p->day, p->id, e) < 0 ||
+            stops_from_cjson(cJSON_GetObjectItemCaseSensitive(dl, "rise"), p->rise, &p->n_rise, "rise", p->id, e) < 0 ||
+            stops_from_cjson(cJSON_GetObjectItemCaseSensitive(dl, "set"), p->set, &p->n_set, "set", p->id, e) < 0) {
+            return J_BAD;
+        }
+        return J_OK;
+    }
+    p->type = UL_PROG_WINDOW;
+    int n = cJSON_IsArray(win) ? cJSON_GetArraySize(win) : 0;
+    if (n < 1 || n > UL_PROG_WINDOWS) {
+        return j_fail(e, "program %s: 'window' must be 1 to %d [on, off] pairs", p->id, UL_PROG_WINDOWS);
+    }
+    const cJSON *w;
+    cJSON_ArrayForEach(w, win) {
+        int m[2] = {-1, -1};
+        for (int i = 0; i < 2 && cJSON_IsArray(w) && cJSON_GetArraySize(w) == 2; i++) {
+            const cJSON *x = cJSON_GetArrayItem(w, i);
+            m[i] = cJSON_IsString(x) ? hhmm(x->valuestring) : -1;
+        }
+        if (m[0] < 0 || m[1] < 0) {
+            return j_fail(e, "program %s: a window must be [\"HH:MM\", \"HH:MM\"]", p->id);
+        }
+        if (m[0] == m[1]) {
+            return j_fail(e, "program %s: a window from and to the same time is empty", p->id);
+        }
+        p->win[p->n_win][0] = (uint16_t)m[0];
+        p->win[p->n_win][1] = (uint16_t)m[1];
+        p->n_win++;
+    }
+    return J_OK;
+}
+
+static cJSON *look_to_cjson(cJSON *o, const ul_look_t *l)
+{
+    cJSON_AddNumberToObject(o, "level", fnum(l->level));
+    cJSON_AddNumberToObject(o, "k", l->k);
+    if (l->has_color) {
+        cJSON *c = cJSON_AddArrayToObject(o, "color");
+        for (int i = 0; i < 3; i++) {
+            cJSON_AddItemToArray(c, cJSON_CreateNumber(l->color[i]));
+        }
+    }
+    return o;
+}
+
+static void stops_to_cjson(cJSON *dl, const char *k, const ul_prog_stop_t *st, int n)
+{
+    if (n == 0) {
+        return;
+    }
+    cJSON *a = cJSON_AddArrayToObject(dl, k);
+    for (int i = 0; i < n; i++) {
+        cJSON *s = cJSON_CreateObject();
+        cJSON_AddNumberToObject(s, "at", fnum(st[i].at));
+        look_to_cjson(s, &st[i].look);
+        cJSON_AddItemToArray(a, s);
+    }
+}
+
+static cJSON *program_to_cjson(const ul_program_t *p)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "id", p->id);
+    if (p->type == UL_PROG_WINDOW) {
+        cJSON *w = cJSON_AddArrayToObject(o, "window");
+        for (int i = 0; i < p->n_win; i++) {
+            cJSON *pair = cJSON_CreateArray();
+            add_hhmm(pair, NULL, p->win[i][0]);
+            add_hhmm(pair, NULL, p->win[i][1]);
+            cJSON_AddItemToArray(w, pair);
+        }
+        return o;
+    }
+    cJSON *dl = cJSON_AddObjectToObject(o, "daylight");
+    cJSON *t = cJSON_AddObjectToObject(dl, "times");
+    for (int i = 0; i < 4; i++) {
+        add_hhmm(t, ANCHORS[i], p->times[i]);
+    }
+    if (p->scale < 1.0f) {
+        cJSON_AddNumberToObject(dl, "scale", fnum(p->scale));
+    }
+    look_to_cjson(cJSON_AddObjectToObject(dl, "day"), &p->day);
+    stops_to_cjson(dl, "rise", p->rise, p->n_rise);
+    stops_to_cjson(dl, "set", p->set, p->n_set);
+    return o;
+}
+
 /* ---------- outputs and config ---------- */
 
 static int output_from_cjson(const cJSON *o, ul_output_def_t *d, jerr_t *e)
@@ -210,6 +464,20 @@ static int output_from_cjson(const cJSON *o, ul_output_def_t *d, jerr_t *e)
             d->feed_min[d->n_feed_times++] = (uint16_t)m;
         }
     }
+    d->program_gain = 1.0f;
+    const cJSON *pg = cJSON_GetObjectItemCaseSensitive(o, "program");
+    if (pg) {
+        if (!cJSON_IsObject(pg)) {
+            return j_fail(e, "output %s: 'program' must be an object", d->key);
+        }
+        if (j_str(pg, "id", d->program, sizeof(d->program), true, ul_is_key, e) < 0 ||
+            (r = j_num(pg, "gain", 0, 1, &f, false, e)) < 0) {
+            return J_BAD;
+        }
+        if (r == J_OK) {
+            d->program_gain = (float)f;
+        }
+    }
     if (d->kind == UL_KIND_FEEDER &&
         (cJSON_GetObjectItemCaseSensitive(o, "power_on") || cJSON_GetObjectItemCaseSensitive(o, "max_level") ||
          cJSON_GetObjectItemCaseSensitive(o, "max_on_ms"))) {
@@ -254,10 +522,10 @@ static cJSON *output_to_cjson(const ul_output_def_t *d, bool with_caps)
         cJSON_AddStringToObject(o, "curve", CURVE_NAMES[d->curve]);
     }
     if (d->min_duty > 0) {
-        cJSON_AddNumberToObject(o, "min_duty", d->min_duty);
+        cJSON_AddNumberToObject(o, "min_duty", fnum(d->min_duty));
     }
     if (d->max_level < 1.0f) {
-        cJSON_AddNumberToObject(o, "max_level", d->max_level);
+        cJSON_AddNumberToObject(o, "max_level", fnum(d->max_level));
     }
     if (d->kind == UL_KIND_ARGB && d->pixels) {
         cJSON_AddNumberToObject(o, "pixels", d->pixels);
@@ -271,11 +539,16 @@ static cJSON *output_to_cjson(const ul_output_def_t *d, bool with_caps)
     if (d->kind == UL_KIND_FEEDER) {
         cJSON *ft = cJSON_AddArrayToObject(o, "feed_times");
         for (int i = 0; i < d->n_feed_times; i++) {
-            char t[6];
-            snprintf(t, sizeof(t), "%02u:%02u", (unsigned)(d->feed_min[i] / 60 % 24), (unsigned)(d->feed_min[i] % 60));
-            cJSON_AddItemToArray(ft, cJSON_CreateString(t));
+            add_hhmm(ft, NULL, d->feed_min[i]);
         }
         cJSON_AddNumberToObject(o, "max_per_day", d->max_per_day);
+    }
+    if (d->program[0]) {
+        cJSON *pg = cJSON_AddObjectToObject(o, "program");
+        cJSON_AddStringToObject(pg, "id", d->program);
+        if (d->program_gain < 1.0f) {
+            cJSON_AddNumberToObject(pg, "gain", fnum(d->program_gain));
+        }
     }
     return o;
 }
@@ -319,6 +592,31 @@ int ul_config_decode(const char *json, size_t len, ul_config_t *c, char *err, si
             goto out;
         }
     }
+    const cJSON *progs = cJSON_GetObjectItemCaseSensitive(root, "programs");
+    if (progs) {
+        if (!cJSON_IsArray(progs) || cJSON_GetArraySize(progs) > UL_MAX_PROGRAMS) {
+            j_fail(&e, "'programs' must be at most %d programs", UL_MAX_PROGRAMS);
+            goto out;
+        }
+        const cJSON *p;
+        cJSON_ArrayForEach(p, progs) {
+            ul_program_t *pr = &c->programs[c->n_programs];
+            if (program_from_cjson(p, pr, &e) < 0) {
+                goto out;
+            }
+            for (int k = 0; k < c->n_programs; k++) {
+                if (strcmp(c->programs[k].id, pr->id) == 0) {
+                    j_fail(&e, "program %s twice", pr->id);
+                    goto out;
+                }
+            }
+            c->n_programs++;
+        }
+    }
+    if (c->n_programs && !c->tz[0]) {
+        j_fail(&e, "programs need the config's tz");
+        goto out;
+    }
     rc = 0;
 out:
     cJSON_Delete(root);
@@ -336,6 +634,12 @@ char *ul_config_encode(const ul_config_t *c)
     }
     if (c->tz[0]) {
         cJSON_AddStringToObject(j, "tz", c->tz);
+    }
+    if (c->n_programs) {
+        cJSON *ps = cJSON_AddArrayToObject(j, "programs");
+        for (int i = 0; i < c->n_programs; i++) {
+            cJSON_AddItemToArray(ps, program_to_cjson(&c->programs[i]));
+        }
     }
     return j_print(j);
 }
@@ -380,18 +684,8 @@ static int state_decode(const char *json, size_t len, ul_state_msg_t *m, state_m
     }
     const cJSON *col = cJSON_GetObjectItemCaseSensitive(root, "color");
     if (col) {
-        if (!cJSON_IsArray(col) || cJSON_GetArraySize(col) != 3) {
-            j_fail(&e, "'color' must be [r, g, b]");
+        if (rgb_from_cjson(col, m->color, &e) < 0) {
             goto out;
-        }
-        for (int i = 0; i < 3; i++) {
-            const cJSON *x = cJSON_GetArrayItem(col, i);
-            if (!cJSON_IsNumber(x) || x->valuedouble != floor(x->valuedouble) ||
-                x->valuedouble < 0 || x->valuedouble > 255) {
-                j_fail(&e, "'color' values must be 0-255");
-                goto out;
-            }
-            m->color[i] = (uint8_t)x->valuedouble;
         }
         m->fields |= UL_F_COLOR;
     }
@@ -422,6 +716,22 @@ static int state_decode(const char *json, size_t len, ul_state_msg_t *m, state_m
         }
         if (r == J_OK) {
             m->fields |= UL_F_MODE;
+        }
+    }
+    if (mode != M_LIVE) {
+        /* Programs: live never carries them (a dragged slider is a 10 s hold on the device). */
+        if ((r = j_bool(root, "auto", &m->auto_, false, &e)) < 0) {
+            goto out;
+        }
+        if (r == J_OK) {
+            m->fields |= UL_F_AUTO;
+        }
+        if ((r = j_int(root, "manual_until", 0, MAX_SEQ, &v, false, &e)) < 0) {
+            goto out;
+        }
+        if (r == J_OK && v > 0) {
+            m->manual_until = v;
+            m->fields |= UL_F_MANUAL_UNTIL; /* 0 means the same as absent */
         }
     }
     if ((r = j_int(root, "fade_ms", 0, 60000, &v, false, &e)) < 0) {
@@ -571,6 +881,12 @@ char *ul_state_encode(const ul_state_msg_t *m)
         if (f->skip[0]) {
             cJSON_AddStringToObject(fd, "skip", f->skip);
         }
+    }
+    if (m->fields & UL_F_AUTO) {
+        cJSON_AddBoolToObject(j, "auto", m->auto_);
+    }
+    if ((m->fields & UL_F_MANUAL_UNTIL) && m->manual_until > 0) {
+        cJSON_AddNumberToObject(j, "manual_until", (double)m->manual_until);
     }
     if (m->src[0]) {
         cJSON_AddStringToObject(j, "src", m->src);

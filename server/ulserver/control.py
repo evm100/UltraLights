@@ -4,6 +4,7 @@ All publishing goes through a publisher with Bridge.publish's signature, so test
 can capture and schema-check every outgoing payload without a broker.
 """
 import asyncio
+import datetime as dt
 import logging
 import time
 import uuid
@@ -15,12 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from . import contracts
+from . import programs as pg
 from .models import AuditLog, Node, Output
 from .realtime import Coalescer, Key, SeqAllocator
 
 log = logging.getLogger("ul.control")
 
 STATE_FIELDS = ("on", "level", "cct", "color", "white", "effect", "mode")
+PROGRAM_FIELDS = ("auto", "manual_until")  # kept in desired for outputs that follow a program
+NOT_SETTABLE = frozenset({"feeder", "motion", "solenoid"})  # feeders feed on their own schedule; valves pulse
 LIVE_FIELDS = ("on", "level", "cct", "color", "white", "fade_ms")
 FIELD_CAP = {"level": "level", "cct": "cct", "color": "color", "white": "white", "effect": "effect", "mode": "mode"}
 
@@ -122,7 +126,8 @@ class Control:
     def _cache(self, n: Node, o: Output) -> None:
         self.outputs[(n.device_id, o.key)] = OutputInfo(
             node_id=n.id, home_id=n.home_id, kind=o.kind, caps=list(o.caps or []), meta=dict(o.meta or {}),
-            dev=n.device_id, room_id=o.room_id, desired={k: v for k, v in (o.desired or {}).items() if k in STATE_FIELDS})
+            dev=n.device_id, room_id=o.room_id,
+            desired={k: v for k, v in (o.desired or {}).items() if k in STATE_FIELDS + PROGRAM_FIELDS})
 
     def get(self, dev: str, out: str) -> OutputInfo:
         o = self.outputs.get((dev, out))
@@ -154,13 +159,36 @@ class Control:
         except Exception as e:  # noqa: BLE001 - live updates are best effort
             log.warning("live publish failed for %s: %s", key, e)
 
-    async def set(self, dev: str, out: str, fields: dict[str, Any], src: str) -> dict[str, Any]:
+    async def set(self, dev: str, out: str, fields: dict[str, Any], src: str,
+                  now: dt.datetime | None = None) -> dict[str, Any]:
+        """fields: set fields, plus for an output that follows a program auto (true: back to
+        the program; false: off it) and hold_min. A change without auto holds until the
+        program's next corner (at most 3 h), or hold_min minutes."""
         o = self.get(dev, out)
+        if o.kind in NOT_SETTABLE:
+            raise ControlError("not_settable", f"a {o.kind} isn't switched with set")
         f = filter_fields(o, fields, STATE_FIELDS + ("fade_ms",))
         if "mode" in f and f["mode"] not in contracts.cycle_modes(o.meta):
             raise ControlError("invalid", f"{dev}/{out} has no mode {f['mode']!r}")
         self.coalescer.cancel((dev, out))
         payload = build_set(o, f)
+        follow = pg.INDEX.follow.get((dev, out))
+        if follow is not None:
+            auto = fields.get("auto")
+            manual = any(k in f for k in STATE_FIELDS)
+            if auto is False:
+                payload["auto"] = False
+            elif auto is True and not manual:
+                payload["auto"] = True
+            else:
+                zone = pg.INDEX.zone((dev, out))
+                payload["auto"] = True
+                if zone is not None:
+                    hold = fields.get("hold_min")
+                    payload["manual_until"] = pg.hold_until(follow.device_program, zone, now or dt.datetime.now(dt.timezone.utc),
+                                                            int(hold) if isinstance(hold, int) else None)
+                else:
+                    payload["auto"] = False  # no clock to hold by: a plain manual change
         payload["src"] = src
         payload["seq"] = self.seq.next((dev, out))
         try:
@@ -168,7 +196,7 @@ class Control:
         except contracts.ContractError as e:
             raise ControlError("invalid", e.message) from None
         await self.publish(topic(dev, "set", out), payload, schema="set", qos=1, retain=True)
-        o.desired = {k: v for k, v in payload.items() if k in STATE_FIELDS}
+        o.desired = {k: v for k, v in payload.items() if k in STATE_FIELDS + PROGRAM_FIELDS}
         if self.sm:
             async with self.sm() as db:
                 row = (await db.execute(select(Output).where(Output.node_id == o.node_id, Output.key == out))).scalar_one_or_none()

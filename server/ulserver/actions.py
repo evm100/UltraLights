@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import contracts
+from . import programs as pg
 from .access import CONTROL, LIGHT_KINDS, Access
 from .bridge import NotConnected
 from .control import Control, ControlError
@@ -31,8 +32,8 @@ async def room_power(db: AsyncSession, control: Control, home_id: int, room_id: 
                              .where(Output.room_id == room_id, Node.home_id == home_id))).all()
     done, skipped = [], []
     for n, o in rows:
-        if o.kind not in LIGHT_KINDS:
-            continue
+        if o.kind not in LIGHT_KINDS or (n.device_id, o.key) in pg.INDEX.system:
+            continue  # lights only; a system's lights (an aquarium) have their own panel
         if access is not None and CONTROL not in access.output_can(target(n, o)):
             continue
         try:

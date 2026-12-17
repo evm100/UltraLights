@@ -3,8 +3,8 @@
   "chip": "esp32c6",
   "board": "Fish tank",
   "channels": [
-    { "id": "tank_w", "name": "Tank white", "type": "pwm", "gpio": 0, "hz": 19000 },
-    { "id": "tank_b", "name": "Tank blue", "type": "pwm", "gpio": 1, "hz": 19000 },
+    { "id": "tank_warm", "name": "Tank warm white", "type": "pwm", "gpio": 0, "hz": 19000 },
+    { "id": "tank_cool", "name": "Tank cool white", "type": "pwm", "gpio": 1, "hz": 19000 },
     { "id": "co2", "name": "CO2 solenoid", "type": "switch", "gpio": 2 },
     { "id": "pump", "name": "Filter pump", "type": "switch", "gpio": 3 },
     {
@@ -20,7 +20,8 @@
       "slots": 9,
       "slot_steps": 20,
       "shake_steps": 3
-    }
+    },
+    { "id": "tank_rgb", "name": "Tank RGB", "type": "argb", "gpio": 10, "pixels": 60 }
   ],
   "reset_button": { "gpio": 9 }
 }

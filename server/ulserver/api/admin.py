@@ -15,6 +15,7 @@ from .. import contracts
 from .. import firmware as fwm
 from ..access import ADMIN_ACCESS, HOME_ROLES
 from ..bridge import NotConnected
+from ..config import get_settings
 from ..control import Control, ControlError
 from ..db import get_db
 from ..enroll import issue_token, write_crl
@@ -33,6 +34,7 @@ from ..models import (
     User,
 )
 from ..security import Auth, hash_password, require_admin, src_for
+from ..sync import compiled, sync_home
 from ..views import device_view
 from .devices import control_error
 
@@ -187,6 +189,7 @@ async def node_detail(dev: str, request: Request, db: AsyncSession = Depends(get
 async def update_node(dev: str, body: NodePatch, request: Request, auth: Auth = Depends(require_admin),
                       db: AsyncSession = Depends(get_db)) -> dict:
     n = await _node(db, dev)
+    old_home = n.home_id
     if body.name is not None:
         n.name = body.name
     if body.clear_home:
@@ -207,6 +210,9 @@ async def update_node(dev: str, body: NodePatch, request: Request, auth: Auth = 
         db.add(AuditLog(src=_src(auth), action="board_changed", target=dev))
     await db.commit()
     await _ctl(request).load_node(db, n)
+    if n.home_id != old_home or body.board is not None:
+        # Programs and the time zone come from the home: recompile for the new one.
+        await sync_home(db, _ctl(request), request.app.state.hub, n.home_id, _src(auth), nodes=[n])
     return {"ok": True}
 
 
@@ -348,16 +354,20 @@ async def put_config(dev: str, body: ConfigIn, request: Request, auth: Auth = De
     n = await _node(db, dev)
     _require_board_node(n)
     rev = n.config_rev + 1
-    if body.outputs is None:
-        cfg = None
-    else:
-        cfg = {"v": 1, "rev": rev, "outputs": body.outputs}
+    # The home's programs and time zone are laid over the admin's map (sync.compiled), so
+    # editing the wiring never drops a light from its curve.
+    old, n.config = n.config, None
+    cfg = await compiled(db, n, body.outputs, rev)
+    n.config = old
+    if cfg is not None:
         errs = contracts.check_config(n.board, cfg)
         if errs:
             raise HTTPException(422, {"error": "config_invalid", "errors": errs})
     n.config, n.config_rev = cfg, rev
     db.add(AuditLog(src=_src(auth), action="config_changed", target=dev, detail={"rev": rev}))
     await db.commit()
+    await _ctl(request).load_node(db, n)
+    await sync_home(db, _ctl(request), request.app.state.hub, n.home_id, _src(auth), nodes=[n])
     try:
         await _ctl(request).push_config(n)
     except NotConnected:
@@ -569,7 +579,7 @@ async def list_homes_admin(db: AsyncSession = Depends(get_db)) -> list[dict]:
 
 @router.post("/homes")
 async def create_home(body: HomeIn, auth: Auth = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> dict:
-    h = Home(name=body.name)
+    h = Home(name=body.name, timezone=get_settings().default_timezone or None)
     db.add(h)
     await db.flush()
     # No automatic membership: admins see every home anyway. Add owners under People.

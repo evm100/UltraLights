@@ -33,10 +33,27 @@
       {#if cards.length > 1}<span class="label">{c.home.name}</span>{/if}
       {#if guestNote(c.home)}
         <div class="glass panel muted small">{guestNote(c.home)}</div>
-      {:else if !c.rooms.length}
+      {:else if !c.rooms.length && !c.systems.length}
         <div class="glass panel muted small">No rooms yet{#if c.home.can.includes("manage")}. Add them in <a href={`#/settings/${c.home.id}`}>settings</a>.{:else}.{/if}</div>
       {/if}
       <div class="rooms">
+        {#each c.systems as y (y.id)}
+          <a class="room glass tank" class:lit={y.on > 0} href={`#/systems/${y.id}`}>
+            <div class="stack" style="gap:6px;min-width:0">
+              <strong class="name">{y.name}</strong>
+              <span class="small faint">
+                {y.online ? (y.lights.length ? `${y.on ? "Lights on" : "Lights off"}` : "Aquarium") : "Offline"}
+                {#each y.others as m} · {m.x.name} {m.x.s.on ? "on" : "off"}{/each}
+              </span>
+              {#if y.feeder}
+                <span class="small" class:alert={y.feeder.alert}>
+                  Fed {y.feeder.today}/{y.feeder.max} today · {y.feeder.left} left{y.feeder.fault ? " · fault" : y.feeder.left === 0 ? " · refill" : ""}
+                </span>
+              {/if}
+            </div>
+            <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M3 7h18v12H3zM3 11c3-2 6 2 9 0s6-2 9 0M8 16l2-1.5L8 13M15 15.5h.01" fill="none" stroke="var(--info)" stroke-width="1.5"/></svg>
+          </a>
+        {/each}
         {#each c.rooms as r (r.id)}
           <a class="room glass" class:lit={r.anyOn} href={`#/rooms/${r.id}`}>
             <div class="stack" style="gap:6px;min-width:0">
@@ -73,4 +90,5 @@
     color: var(--muted); font-weight: 700; letter-spacing: 0.08em; cursor: pointer; }
   .pill.on { background: var(--pill); color: var(--pill-text); border-color: transparent; }
   .pill:disabled { cursor: default; opacity: 0.5; }
+  .alert { color: var(--err, #ff8a7a); }
 </style>

@@ -112,6 +112,11 @@ class SimDevice:
     _valve_tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     _cycle_tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     press_scale: float = 1.0  # tests shrink the servo's hold + release time
+    programs: dict[str, dict] = field(default_factory=dict)  # config programs by id
+    program_tick: float = 2.0  # seconds between program evaluations (as ul_program)
+    clock: Callable[[], dt.datetime] | None = None  # local wall clock; default the host's local time
+    _published: dict[str, tuple[float, dict]] = field(default_factory=dict)  # program-driven: last publish
+    _fed: set[tuple[str, int, int]] = field(default_factory=set)  # feeder: (out, day, minute) already tried
 
     def __post_init__(self) -> None:
         self._apply_outputs(contracts.default_outputs(self.board))
@@ -134,6 +139,13 @@ class SimDevice:
             self.state.setdefault(o["key"], {"on": False, **({"level": 1.0} if "level" in o["caps"] else {})})
             if o["kind"] == "solenoid":
                 self.state[o["key"]].pop("level", None)
+            if o["kind"] == "feeder":
+                st = self.state[o["key"]]
+                st.pop("level", None)
+                slots = next((c.get("slots", 9) for c in self.board["channels"] if c["id"] == o["channels"]["motor"]), 9)
+                st.setdefault("feeder", {"left": slots, "today": 0, "max_today": o.get("max_per_day", 1)})
+                st["feeder"]["max_today"] = max(st["feeder"]["today"], min(o.get("max_per_day", 1), st["feeder"]["max_today"])) \
+                    if st["feeder"]["today"] else o.get("max_per_day", 1)
             if o["kind"] == "cycle":
                 st = self.state[o["key"]]
                 st.pop("level", None)
@@ -158,6 +170,8 @@ class SimDevice:
 
     async def publish_state(self, key: str, src: str | None = None, seq: int | None = None) -> None:
         st = {k: v for k, v in self.state[key].items() if not k.startswith("_")}
+        if "feeder" in st:
+            st["feeder"] = {k: v for k, v in st["feeder"].items() if not k.startswith("_")}
         src = src or self.state[key].get("_src", "device")
         seq = self.last_seq.get(key, 0) if seq is None else seq
         await self.pub(self.t("state", key), {**st, "src": src, "seq": seq}, "state", retain=True)
@@ -180,6 +194,7 @@ class SimDevice:
                 await self.publish_state(o["key"])
             self.connected.set()
             reader = asyncio.create_task(self._read(c))
+            ticker = asyncio.create_task(self._program_loop())
             try:
                 if stop:
                     await stop.wait()
@@ -188,6 +203,7 @@ class SimDevice:
                     await reader
             finally:
                 reader.cancel()
+                ticker.cancel()
                 self.connected.clear()
 
     def health(self) -> dict:
@@ -226,6 +242,7 @@ class SimDevice:
         else:
             self.config_error = None
             self.config_rev = doc["rev"]
+            self.programs = {p["id"]: p for p in doc.get("programs", [])}
             self._apply_outputs(doc["outputs"])
         await self.pub(self.t("info"), self.info(), "info", retain=True)
 
@@ -239,6 +256,19 @@ class SimDevice:
         self.last_seq[key] = doc["seq"]
         out = next(o for o in self.outputs if o["key"] == key)
         caps = out["caps"]
+        if out["kind"] == "feeder":
+            return  # as ul_core: a feeder only feeds on its own schedule
+        if kind == "set" and "program" in out:
+            st = self.state[key]
+            st["auto"] = bool(doc.get("auto"))
+            st.pop("manual_until", None)
+            if doc.get("auto") and doc.get("manual_until", 0) > self._unix():
+                st["manual_until"] = doc["manual_until"]
+            if st["auto"] and "manual_until" not in st:
+                self.state[key]["_src"] = doc.get("src", "device")
+                await self.publish_state(key)
+                await self._program_step(force=True)  # the program decides the look, not this message
+                return
         for f in ("on", "level", "cct", "color", "white", "effect", "mode"):
             if f in doc and (f == "on" or f in caps):
                 if f == "mode" and doc[f] not in out["modes"]:
@@ -284,6 +314,20 @@ class SimDevice:
                 st.update(at=doc["at"], on=doc["at"] != "off", _src=doc.get("src", "device"))
                 if doc["at"] != "off":
                     st["mode"] = doc["at"]
+                await self.publish_state(out["key"])
+        elif doc["op"] in ("load", "clear_fault"):
+            out = next((o for o in self.outputs if o["key"] == doc["out"]), None)
+            if out is None:
+                ok, err = False, "no_such_output"
+            elif out["kind"] != "feeder":
+                ok, err = False, "not_a_feeder"
+            else:
+                fs = self.state[out["key"]]["feeder"]
+                if doc["op"] == "load":
+                    fs["left"] = next((c.get("slots", 9) for c in self.board["channels"] if c["id"] == out["channels"]["motor"]), 9)
+                else:
+                    fs.pop("fault", None)
+                fs.pop("skip", None)
                 await self.publish_state(out["key"])
         elif doc["op"] == "selftest":
             ok, err = False, "unsupported"
@@ -377,6 +421,76 @@ class SimDevice:
             st["at"] = positions[(positions.index(st["at"]) + 1) % len(positions)]
             log.info("cycle %s pressed: now %s", key, st["at"])
             await self.publish_state(key)
+
+
+    # Programs, as ul_program + ul_core: every tick, outputs that follow their program (auto,
+    # not held) are told the program's look; publishes on on/off changes, big changes, or once a
+    # minute. Feeders, as ul_feeder: each feed time once a day, within today's cap and 4 h apart.
+    def _now(self) -> dt.datetime:
+        return self.clock() if self.clock else dt.datetime.now().astimezone()
+
+    def _unix(self) -> int:
+        return int(self._now().timestamp())
+
+    async def _program_loop(self) -> None:
+        while True:
+            try:
+                await self._program_step()
+                await self._feeder_step()
+            except Exception:  # noqa: BLE001 - keep simulating
+                log.exception("program tick failed")
+            await asyncio.sleep(self.program_tick)
+
+    async def _program_step(self, force: bool = False) -> None:
+        r = contracts.program_tool()
+        now = self._now()
+        sec = now.hour * 3600 + now.minute * 60 + now.second
+        for o in self.outputs:
+            ref = o.get("program")
+            st = self.state.get(o["key"])
+            if not ref or st is None or not st.get("auto") or ref["id"] not in self.programs:
+                continue
+            if st.get("manual_until"):
+                if st["manual_until"] > self._unix():
+                    continue
+                st.pop("manual_until")
+                force = True
+            want = r.render(o["kind"], self.programs[ref["id"]], sec, ref.get("gain", 1.0), tuple(o.get("cct_range", (2700, 6500))))
+            if "level" in want and "level" not in o["caps"]:
+                want.pop("level")
+            st.update(want)
+            st["_src"] = f"program:{ref['id']}"
+            last_t, last = self._published.get(o["key"], (0.0, {}))
+            big = abs(want.get("level", 0) - last.get("level", 0)) > 0.05 or want.get("on") != last.get("on")
+            if force or big or now.timestamp() - last_t > 60:
+                self._published[o["key"]] = (now.timestamp(), dict(want))
+                await self.publish_state(o["key"])
+
+    async def _feeder_step(self) -> None:
+        now = self._now()
+        day, minute = now.toordinal(), now.hour * 60 + now.minute
+        for o in self.outputs:
+            if o["kind"] != "feeder":
+                continue
+            fs = self.state[o["key"]]["feeder"]
+            if fs.get("_day") != day:
+                fs.update(_day=day, today=0, max_today=o.get("max_per_day", 1))
+            for t in o.get("feed_times", []):
+                m = int(t[:2]) * 60 + int(t[3:])
+                if not 0 <= minute - m < 30 or (o["key"], day, m) in self._fed:
+                    continue
+                self._fed.add((o["key"], day, m))
+                skip = ("fault" if fs.get("fault") else "empty" if fs["left"] == 0 else
+                        "day_cap" if fs["today"] >= fs["max_today"] else
+                        "too_soon" if fs.get("last") and self._unix() - fs["last"] < 4 * 3600 else None)
+                if skip:
+                    fs["skip"] = skip
+                else:
+                    fs.pop("skip", None)
+                    fs.update(today=fs["today"] + 1, left=fs["left"] - 1, last=self._unix())
+                    log.info("feeder %s fed (%d left)", o["key"], fs["left"])
+                self.state[o["key"]]["_src"] = "device"
+                await self.publish_state(o["key"])
 
 
 def random_mac() -> str:

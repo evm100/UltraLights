@@ -306,8 +306,152 @@ static void test_cycle_planning(void)
     free(enc);
 }
 
+/* ---------- programs: mapping checks, following, holds ---------- */
+
+static void load_fish_board(void)
+{
+    char *j = ut_read(EX("board/fish-tank.json"), NULL);
+    cJSON *root = cJSON_Parse(j);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, ul_board_from_cjson(root, &board, errbuf, sizeof(errbuf)), errbuf);
+    cJSON_Delete(root);
+    free(j);
+}
+
+#define PROGS "\"tz\":\"UTC0\",\"programs\":[{\"id\":\"sky\",\"daylight\":{\"times\":{\"rise\":\"07:00\",\"full\":\"08:00\"," \
+              "\"fade\":\"18:00\",\"off\":\"19:00\"},\"day\":{\"level\":1,\"k\":5000}}},{\"id\":\"co2\",\"window\":[[\"06:00\",\"20:00\"]]}]"
+
+static void test_program_mapping(void)
+{
+    load_fish_board();
+    char *j = ut_read(EX("config/aquarium.json"), NULL);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, load_config(j), errbuf);
+    free(j);
+    /* The output's program must be in the config. */
+    TEST_ASSERT_EQUAL_INT(-1, load_config("{\"v\":1,\"rev\":1," PROGS ",\"outputs\":[{\"key\":\"a\",\"kind\":\"relay\","
+                                          "\"channels\":{\"coil\":\"co2\"},\"program\":{\"id\":\"nope\"}}]}"));
+    TEST_ASSERT_NOT_NULL(strstr(errbuf, "not in the config"));
+    /* Daylight curves drive lights, timers drive relays. */
+    TEST_ASSERT_EQUAL_INT(-1, load_config("{\"v\":1,\"rev\":1," PROGS ",\"outputs\":[{\"key\":\"a\",\"kind\":\"relay\","
+                                          "\"channels\":{\"coil\":\"co2\"},\"program\":{\"id\":\"sky\"}}]}"));
+    TEST_ASSERT_NOT_NULL(strstr(errbuf, "can't follow"));
+    TEST_ASSERT_EQUAL_INT(-1, load_config("{\"v\":1,\"rev\":1," PROGS ",\"outputs\":[{\"key\":\"a\",\"kind\":\"argb\","
+                                          "\"channels\":{\"data\":\"tank_rgb\"},\"program\":{\"id\":\"co2\"}}]}"));
+    TEST_ASSERT_EQUAL_INT(-1, load_config("{\"v\":1,\"rev\":1," PROGS ",\"outputs\":[{\"key\":\"f\",\"kind\":\"feeder\","
+                                          "\"channels\":{\"motor\":\"feeder\"},\"program\":{\"id\":\"co2\"}}]}"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, load_config("{\"v\":1,\"rev\":1," PROGS ",\"outputs\":[{\"key\":\"a\",\"kind\":\"white\","
+                                                 "\"channels\":{\"w\":\"tank_warm\"},\"program\":{\"id\":\"sky\",\"gain\":0.5}}]}"), errbuf);
+    TEST_ASSERT_TRUE(ul_program_fits(UL_PROG_DAYLIGHT, UL_KIND_RGBCCT));
+    TEST_ASSERT_FALSE(ul_program_fits(UL_PROG_WINDOW, UL_KIND_SOLENOID));
+}
+
+static void test_program_follow_and_hold(void)
+{
+    load_fish_board();
+    char *j = ut_read(EX("config/aquarium.json"), NULL);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, load_config(j), errbuf);
+    free(j);
+    const ul_output_def_t *tank = &cfg.out[0], *pump = &cfg.out[3];
+    const int64_t now = 1763650000;
+    ul_out_state_t s;
+    ul_state_init(&s, tank);
+    TEST_ASSERT_FALSE(ul_state_follows(tank, &s.cur, now)); /* auto starts false */
+
+    /* auto: follows. A hold ahead: doesn't, until it passes. */
+    ul_state_msg_t m = msg(true, 0.3f, 1);
+    m.fields |= UL_F_AUTO;
+    m.auto_ = true;
+    ul_state_apply(&s, tank, &m, false);
+    TEST_ASSERT_TRUE(s.cur.auto_);
+    TEST_ASSERT_TRUE(ul_state_follows(tank, &s.cur, now));
+    m.seq = 2;
+    m.fields |= UL_F_MANUAL_UNTIL;
+    m.manual_until = now + 600;
+    ul_state_apply(&s, tank, &m, false);
+    TEST_ASSERT_FALSE(ul_state_follows(tank, &s.cur, now));
+    TEST_ASSERT_TRUE(ul_state_follows(tank, &s.cur, now + 600));
+    /* live leaves auto and the hold alone; a set without auto clears both. */
+    ul_state_msg_t live = {0};
+    live.fields = UL_F_LEVEL | UL_F_SEQ;
+    live.level = 0.9f;
+    live.seq = 3;
+    ul_state_apply(&s, tank, &live, true);
+    TEST_ASSERT_TRUE(s.cur.auto_);
+    TEST_ASSERT_TRUE(s.cur.manual_until == now + 600);
+    ul_state_msg_t plain = msg(true, 0.5f, 4);
+    ul_state_apply(&s, tank, &plain, false);
+    TEST_ASSERT_FALSE(s.cur.auto_);
+    TEST_ASSERT_TRUE(s.cur.manual_until == 0);
+    /* A hold without auto means nothing. */
+    ul_state_msg_t odd = msg(true, 0.5f, 5);
+    odd.fields |= UL_F_MANUAL_UNTIL;
+    odd.manual_until = now + 600;
+    ul_state_apply(&s, tank, &odd, false);
+    TEST_ASSERT_TRUE(s.cur.manual_until == 0);
+    /* No program: never follows, whatever auto says. */
+    ul_out_state_t ps;
+    ul_state_init(&ps, pump);
+    m.seq = 6;
+    m.fields &= ~(uint32_t)UL_F_MANUAL_UNTIL;
+    ul_state_apply(&ps, pump, &m, false);
+    TEST_ASSERT_FALSE(ul_state_follows(pump, &ps.cur, now));
+
+    /* Following: keep_look puts back what was shown, but keeps seq and auto. */
+    ul_state_init(&s, tank);
+    s.cur.on = true;
+    s.cur.level = 0.42f;
+    s.cur.cct = 5600;
+    snprintf(s.cur.src, sizeof(s.cur.src), "program:p3");
+    ul_state_msg_t before = s.cur;
+    ul_state_msg_t stale = msg(true, 1.0f, 10);
+    stale.fields |= UL_F_AUTO | UL_F_CCT | UL_F_SRC;
+    stale.auto_ = true;
+    stale.cct = 3000;
+    snprintf(stale.src, sizeof(stale.src), "ui:31");
+    ul_state_apply(&s, tank, &stale, false);
+    ul_state_keep_look(&s.cur, &before);
+    TEST_ASSERT_EQUAL_FLOAT(0.42f, s.cur.level);
+    TEST_ASSERT_EQUAL_UINT16(5600, s.cur.cct);
+    TEST_ASSERT_EQUAL_STRING("program:p3", s.cur.src);
+    TEST_ASSERT_TRUE(s.cur.auto_);
+    TEST_ASSERT_TRUE(s.cur.seq == 10);
+
+    /* apply_look: only the kind's fields; off keeps the last look; reports changes. */
+    ul_state_msg_t look = {0};
+    look.fields = UL_F_ON | UL_F_LEVEL | UL_F_CCT | UL_F_COLOR;
+    look.on = true;
+    look.level = 0.5f;
+    look.cct = 9000;
+    look.color[0] = 10;
+    TEST_ASSERT_TRUE(ul_state_apply_look(&s.cur, tank, &look));
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, s.cur.level);
+    TEST_ASSERT_EQUAL_UINT16(tank->cct_cool, s.cur.cct); /* clamped */
+    TEST_ASSERT_EQUAL_UINT8(255, s.cur.color[0]);         /* cct has no color */
+    TEST_ASSERT_FALSE(ul_state_apply_look(&s.cur, tank, &look));
+    look.on = false;
+    look.level = 0;
+    TEST_ASSERT_TRUE(ul_state_apply_look(&s.cur, tank, &look));
+    TEST_ASSERT_FALSE(s.cur.on);
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, s.cur.level);
+    TEST_ASSERT_FALSE(ul_state_apply_look(&s.cur, tank, &look));
+
+    /* The state carries auto and (while it holds) manual_until; schema-checked. */
+    s.cur.fields |= UL_F_AUTO | UL_F_MANUAL_UNTIL;
+    s.cur.manual_until = now + 600;
+    char *enc = ul_state_encode(&s.cur);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(enc, "\"auto\":true,\"manual_until\":1763650600"), enc);
+    ut_emit("state", "program-held", enc);
+    free(enc);
+    s.cur.manual_until = 0;
+    enc = ul_state_encode(&s.cur);
+    TEST_ASSERT_NULL(strstr(enc, "manual_until"));
+    ut_emit("state", "program-following", enc);
+    free(enc);
+}
+
 void run_core_tests(void)
 {
+    RUN_TEST(test_program_mapping);
+    RUN_TEST(test_program_follow_and_hold);
     RUN_TEST(test_cycle_mapping);
     RUN_TEST(test_cycle_planning);
     RUN_TEST(test_default_mapping);

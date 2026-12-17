@@ -21,6 +21,9 @@ void ul_mapping_default(const ul_board_desc_t *b, ul_config_t *c);
  */
 int ul_mapping_validate(const ul_board_desc_t *b, ul_config_t *c, char *err, size_t errlen);
 
+/* Whether a program of this type can drive an output of this kind: daylight for lights, timers for relays. */
+bool ul_program_fits(ul_prog_type_t type, ul_kind_t kind);
+
 /* Index of a board channel by id, or -1. */
 int ul_board_find_channel(const ul_board_desc_t *b, const char *id);
 
@@ -37,8 +40,22 @@ void ul_state_init(ul_out_state_t *s, const ul_output_def_t *d);
  * Apply a set (live = false) or live (live = true) message. Returns 1 if it
  * was applied, 0 if dropped because seq is not greater than the last applied.
  * Fields the kind doesn't use are ignored; cct is clamped to the output's range.
+ * A set also stores auto and manual_until (live leaves them alone).
  */
 int ul_state_apply(ul_out_state_t *s, const ul_output_def_t *d, const ul_state_msg_t *m, bool live);
+
+/*
+ * Programs. An output follows its program (at unix time now, clock valid)
+ * while it has one, its set said auto, and no manual change holds it.
+ */
+bool ul_state_follows(const ul_output_def_t *d, const ul_state_msg_t *cur, int64_t now);
+/* Put back what is shown and who set it (on, level, cct, color, white, effect, mode, src) from before. */
+void ul_state_keep_look(ul_state_msg_t *cur, const ul_state_msg_t *before);
+/*
+ * Apply a program's look (ul_program_render) to cur, for the fields the kind
+ * uses. Off keeps the rest of the last look. Returns true if what is shown changes.
+ */
+bool ul_state_apply_look(ul_state_msg_t *cur, const ul_output_def_t *d, const ul_state_msg_t *look);
 
 /*
  * cycle outputs: an appliance that steps off -> modes[0] -> ... -> off on each

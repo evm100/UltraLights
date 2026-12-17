@@ -4,11 +4,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import programs as pg
 from .access import OUTPUT_ABILITIES, Access, Out
 from .models import Node, Output
 
 
-def output_view(o: Output, can: frozenset[str] = frozenset(OUTPUT_ABILITIES)) -> dict[str, Any]:
+def output_view(o: Output, can: frozenset[str] = frozenset(OUTPUT_ABILITIES), dev: str = "") -> dict[str, Any]:
+    f = pg.INDEX.follow.get((dev, o.key))
     return {
         "key": o.key,
         "kind": o.kind,
@@ -20,6 +22,8 @@ def output_view(o: Output, can: frozenset[str] = frozenset(OUTPUT_ABILITIES)) ->
         "state_at": int(o.actual_at.timestamp() * 1000) if o.actual_at else None,
         "desired": o.desired,
         "can": [a for a in OUTPUT_ABILITIES if a in can],
+        "program": f.program_id if f else None,
+        "system": pg.INDEX.system.get((dev, o.key)),
     }
 
 
@@ -51,7 +55,7 @@ def device_view(n: Node, outputs: list[Output], access: Access) -> dict[str, Any
         "combined": n.kind == "bridge" and bool((n.info or {}).get("combine")),
         "home_id": n.home_id,
         "online": n.online,
-        "outputs": [output_view(o, can) for o, can in shown],
+        "outputs": [output_view(o, can, n.device_id) for o, can in shown],
     }
     if access.admin:
         v["admin"] = {

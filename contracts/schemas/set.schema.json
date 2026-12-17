@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lights.evm100.org/contracts/v1/set.schema.json",
   "title": "Desired state (topic ul/v1/d/{id}/set/{out}, retained, QoS 1, server to device)",
-  "description": "The full desired state of one output, so the retained message alone is enough after a reconnect. Fields that don't apply to the output's kind are ignored. The device ignores a message whose seq is not greater than the last one it applied to that output (seq is kept in RAM only, so the first message after boot always applies).",
+  "description": "The full desired state of one output, so the retained message alone is enough after a reconnect. Fields that don't apply to the output's kind are ignored. The device ignores a message whose seq is not greater than the last one it applied to that output (seq is kept in RAM only, so the first message after boot always applies). With auto, an output that has a program follows it; the other fields then apply only until manual_until (a manual change that the program takes back at its next change).",
   "type": "object",
   "required": ["on", "seq"],
   "additionalProperties": false,
@@ -14,6 +14,8 @@
     "white": { "$ref": "common.schema.json#/$defs/level", "description": "rgbw only: the white channel, 0 to 1." },
     "effect": { "$ref": "#/$defs/effect" },
     "mode": { "$ref": "#/$defs/mode", "description": "cycle only: the mode to be in while on (one of the output's modes). Kept while off, so on: true alone returns to it. The device presses until the appliance gets there; a mode it doesn't have is ignored." },
+    "auto": { "type": "boolean", "default": false, "description": "Follow the output's program (output.program). Ignored by an output without one. false or absent: the fields here, until the next set." },
+    "manual_until": { "type": "integer", "minimum": 0, "description": "With auto: unix time until which the fields here apply instead of the program. In the past (or absent), the program applies. Absolute, so a retained set replayed after a reboot can't hold the light longer than meant." },
     "fade_ms": { "$ref": "common.schema.json#/$defs/fade_ms", "default": 400 },
     "src": { "$ref": "common.schema.json#/$defs/src" },
     "seq": { "$ref": "common.schema.json#/$defs/seq" }

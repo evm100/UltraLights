@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lights.evm100.org/contracts/v1/program.schema.json",
+  "title": "Light curve or timer (REST /api/homes/{id}/programs, stored by the server)",
+  "description": "Something outputs follow by the clock, run on the node itself so it keeps going without the server or Wi-Fi. A daylight curve ramps lights up from off at rise, holds the day look from full to fade, and dims them to off at off, changing color on the way (cool and bluish in the morning, warm and red at dusk). A timer switches relays on in windows of the day (CO2, pumps). The server compiles each program into the config of every node with a target (contracts/README.md, Programs). An output follows at most one enabled program.",
+  "type": "object",
+  "required": ["v", "name", "targets"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+    "enabled": { "type": "boolean", "default": true, "description": "false: the targets are left alone (they keep their last state) until it is enabled again." },
+    "daylight": { "$ref": "#/$defs/daylight" },
+    "window": { "$ref": "#/$defs/window" },
+    "targets": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "required": ["dev", "out"], "additionalProperties": false,
+        "properties": {
+          "dev": { "$ref": "common.schema.json#/$defs/device_id" },
+          "out": { "$ref": "common.schema.json#/$defs/key" },
+          "gain": { "$ref": "#/$defs/gain" }
+        }
+      },
+      "description": "The outputs that follow it: lights for a daylight curve, relays for a timer. gain (daylight only) balances one output against the others, e.g. an RGB accent strip at 0.5."
+    }
+  },
+  "oneOf": [ { "required": ["daylight"] }, { "required": ["window"] } ],
+  "$defs": {
+    "gain": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+    "sky_kelvin": { "type": "integer", "minimum": 1000, "maximum": 20000, "description": "Color temperature of the light. Warm/cool outputs clamp it to their cct_range; color outputs show it as a blackbody color, so above 6500 K is bluish and below 2000 K orange-red." },
+    "look": {
+      "type": "object", "required": ["level", "k"], "additionalProperties": false,
+      "properties": {
+        "level": { "$ref": "common.schema.json#/$defs/level" },
+        "k": { "$ref": "#/$defs/sky_kelvin" },
+        "color": { "$ref": "common.schema.json#/$defs/rgb", "description": "Color outputs show this instead of k's blackbody color (a pink dawn, a deep red dusk). Warm/cool outputs still use k." }
+      }
+    },
+    "stop": {
+      "type": "object", "required": ["at", "level", "k"], "additionalProperties": false,
+      "properties": {
+        "at": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Where in the ramp, as a fraction of its length." },
+        "level": { "$ref": "common.schema.json#/$defs/level" },
+        "k": { "$ref": "#/$defs/sky_kelvin" },
+        "color": { "$ref": "common.schema.json#/$defs/rgb" }
+      }
+    },
+    "stops": {
+      "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/stop" },
+      "description": "Looks inside a ramp, in increasing at. The ends are implicit: the rise starts at level 0 with its first stop's color (or day's) and ends at day; the set starts at day and ends at level 0 with its last stop's color. Between them level, color temperature (in mireds) and color move on a smooth monotone curve, flat at both ends."
+    },
+    "daylight": {
+      "type": "object", "required": ["times", "day"], "additionalProperties": false,
+      "properties": {
+        "times": {
+          "type": "object", "required": ["rise", "full", "fade", "off"], "additionalProperties": false,
+          "properties": {
+            "rise": { "$ref": "common.schema.json#/$defs/hhmm", "description": "Lights start coming up from off." },
+            "full": { "$ref": "common.schema.json#/$defs/hhmm", "description": "The day look is reached." },
+            "fade": { "$ref": "common.schema.json#/$defs/hhmm", "description": "Lights start going down." },
+            "off": { "$ref": "common.schema.json#/$defs/hhmm", "description": "Off until the next rise." }
+          },
+          "description": "In this order round the clock (it may cross midnight). Each ramp at least 1 minute, the day may be 0, and rise to off less than 24 h."
+        },
+        "scale": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Multiplies every level of the curve: one control for how much light the whole day gives (plants and algae)." },
+        "day": { "$ref": "#/$defs/look" },
+        "rise": { "$ref": "#/$defs/stops", "default": [] },
+        "set": { "$ref": "#/$defs/stops", "default": [] }
+      }
+    },
+    "when": {
+      "oneOf": [
+        { "$ref": "common.schema.json#/$defs/hhmm" },
+        {
+          "type": "object", "required": ["program", "at"], "additionalProperties": false,
+          "properties": {
+            "program": { "type": "integer", "description": "A daylight curve of the same home." },
+            "at": { "enum": ["rise", "full", "fade", "off"] },
+            "offset_min": { "type": "integer", "minimum": -720, "maximum": 720, "default": 0 }
+          },
+          "description": "Relative to a daylight curve's time, e.g. CO2 on an hour before the lights rise. The server resolves it when it compiles the config, and again whenever that curve changes."
+        }
+      ]
+    },
+    "window": {
+      "type": "object", "required": ["windows"], "additionalProperties": false,
+      "properties": {
+        "windows": {
+          "type": "array", "minItems": 1, "maxItems": 4,
+          "items": {
+            "type": "object", "required": ["on", "off"], "additionalProperties": false,
+            "properties": { "on": { "$ref": "#/$defs/when" }, "off": { "$ref": "#/$defs/when" } }
+          },
+          "description": "On from on until off (crossing midnight if off is earlier). Windows must not overlap."
+        }
+      }
+    },
+    "device_program": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "description": "A program as a node runs it (config programs): times resolved to HH:MM.",
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/key" },
+        "daylight": { "$ref": "#/$defs/daylight" },
+        "window": {
+          "type": "array", "minItems": 1, "maxItems": 4,
+          "items": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/hhmm" }, "minItems": 2, "maxItems": 2 },
+          "description": "[on, off] pairs."
+        }
+      },
+      "oneOf": [ { "required": ["daylight"] }, { "required": ["window"] } ]
+    }
+  }
+}

@@ -54,10 +54,12 @@ add_executable(ul_host_tests
     ${FW}/components/ul_board/src/ul_chip_rules.c
     ${FW}/components/ul_core/src/ul_core_logic.c
     ${FW}/components/ul_feeder/src/ul_feeder_logic.c
+    ${FW}/components/ul_program/src/ul_program_logic.c
     ${FW}/components/ul_contract/test/test_contract.c
     ${FW}/components/ul_board/test/test_board.c
     ${FW}/components/ul_core/test/test_core.c
     ${FW}/components/ul_feeder/test/test_feeder.c
+    ${FW}/components/ul_program/test/test_program.c
 )
 target_include_directories(ul_host_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -68,6 +70,7 @@ target_include_directories(ul_host_tests PRIVATE
     ${FW}/components/ul_board/include
     ${FW}/components/ul_core/include
     ${FW}/components/ul_feeder/include
+    ${FW}/components/ul_program/include
 )
 target_compile_definitions(ul_host_tests PRIVATE
     UL_CONTRACTS_DIR="${CONTRACTS}"

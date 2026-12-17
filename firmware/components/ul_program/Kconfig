@@ -1,0 +1,48 @@
+menu "UltraLights: programs, daylight curves and timers (ul_program)"
+    config UL_PROGRAM_ENABLE
+        bool "Run programs on the node (daylight curves for lights, timers for relays)"
+        default y
+        help
+            Outputs with a program in the config (output.program) follow it by
+            the local clock while their set says auto, so an aquarium's day
+            keeps going through a server outage or a Wi-Fi drop. Needs a set
+            clock (SNTP); until then outputs keep their saved state. Costs one
+            small task, idle on nodes without programs.
+
+    config UL_PROGRAM_TICK_MS
+        int "How often programs are re-evaluated (ms)"
+        depends on UL_PROGRAM_ENABLE
+        range 500 10000
+        default 2000
+        help
+            Each step fades over one tick, so a ramp moves smoothly. Shorter
+            ticks follow the curve more closely at the cost of more driver work.
+
+    config UL_PROGRAM_TAKEOVER_FADE_MS
+        int "Fade when a program takes an output back (ms)"
+        depends on UL_PROGRAM_ENABLE
+        range 0 60000
+        default 3000
+        help
+            After a manual hold ends, auto is sent again, or the clock is first
+            set, the output fades to the program's look over this long.
+
+    config UL_PROGRAM_PUBLISH_S
+        int "Least seconds between program-driven state messages"
+        depends on UL_PROGRAM_ENABLE
+        range 5 3600
+        default 60
+        help
+            While a program ramps an output, its state is published at most
+            this often (contracts: once a minute), plus at once on every on/off
+            change and when the program takes over. Not saved to flash.
+
+    config UL_PROGRAM_PUBLISH_STEP
+        int "Publish early when the level moved by this many percent"
+        depends on UL_PROGRAM_ENABLE
+        range 1 100
+        default 10
+        help
+            A fast ramp is still reported before the interval above when the
+            level moved this much since the last state message.
+endmenu

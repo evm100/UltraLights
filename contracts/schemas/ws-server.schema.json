@@ -43,6 +43,8 @@
               "state": { "oneOf": [ { "type": "null" }, { "$ref": "state.schema.json" } ] },
               "state_at": { "type": ["integer", "null"], "description": "Server time (unix ms) when state arrived; with pulse_ms_left it gives a valve's remaining run." },
               "desired": { "oneOf": [ { "type": "null" }, { "$ref": "set.schema.json" } ] },
+              "program": { "type": ["integer", "null"], "description": "The program (daylight curve or timer) it follows, if any." },
+              "system": { "type": ["integer", "null"], "description": "The system (aquarium panel) it belongs to, if any. Room toggles leave it alone." },
               "can": {
                 "type": "array", "uniqueItems": true,
                 "items": { "enum": ["view", "control", "color"] },

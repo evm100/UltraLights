@@ -6,6 +6,7 @@
   import { homesState, loadHomes } from "../lib/homes.svelte.js";
   import { swatch } from "../lib/scenes.js";
   import Schedules from "../components/Schedules.svelte";
+  import Programs from "../components/Programs.svelte";
 
   let scenes = $state({}); // home id -> scenes
   let error = $state("");
@@ -116,6 +117,7 @@
         </form>
       {/if}
       {#key list.map((s) => s.id).join()}<Schedules home={h} scenes={list} />{/key}
+      <Programs home={h} />
     </section>
   {/each}
 

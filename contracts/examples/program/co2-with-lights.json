@@ -1,0 +1,3 @@
+{ "v": 1, "name": "CO2",
+  "window": { "windows": [ { "on": { "program": 3, "at": "rise", "offset_min": -60 }, "off": { "program": 3, "at": "fade", "offset_min": 120 } } ] },
+  "targets": [ { "dev": "ul-1a2b3c", "out": "co2" } ] }

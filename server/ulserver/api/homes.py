@@ -25,7 +25,7 @@ from ..manage import (
     set_member,
     update_output,
 )
-from ..models import AuditLog, GuestGrant, Home, HomeMember, Invite, Node, Output, Room, User
+from ..models import AuditLog, GuestGrant, Home, HomeMember, Invite, Node, Output, Room, System, User
 from ..security import (
     Auth,
     check_csrf,
@@ -114,6 +114,8 @@ async def list_homes(auth: Auth = Depends(require_auth), db: AsyncSession = Depe
     homes = (await db.execute(q)).scalars().all()
     rooms = (await db.execute(select(Room).where(Room.home_id.in_([h.id for h in homes]))
                               .order_by(Room.sort, Room.name))).scalars().all()
+    systems = (await db.execute(select(System).where(System.home_id.in_([h.id for h in homes]))
+                                .order_by(System.name))).scalars().all()
     now = dt.datetime.now(UTC)
     out = []
     for h in homes:
@@ -127,6 +129,11 @@ async def list_homes(auth: Auth = Depends(require_auth), db: AsyncSession = Depe
             v["grant"] = None if doc is None else {**_grant_public(doc), **describe(doc, h.timezone, now)}
             v["timezone"] = v["has_location"] = None
         v["rooms"] = [{"id": r.id, "name": r.name} for r in mine]
+        # Systems (aquarium panels) are for the household, not guests.
+        v["systems"] = [] if a.role(h.id) == "guest" and not a.admin else [
+            {"id": x.id, "name": x.name, "kind": x.kind, "room_id": x.room_id,
+             "members": [{"dev": m["dev"], "out": m["out"], "role": m["role"]} for m in x.doc["members"]]}
+            for x in systems if x.home_id == h.id]
         out.append(v)
     return out
 

@@ -102,6 +102,23 @@ static ul_ch_type_t role_type(ul_role_t r)
     }
 }
 
+bool ul_program_fits(ul_prog_type_t type, ul_kind_t kind)
+{
+    switch (kind) {
+    case UL_KIND_WHITE:
+    case UL_KIND_CCT:
+    case UL_KIND_RGB:
+    case UL_KIND_RGBW:
+    case UL_KIND_RGBCCT:
+    case UL_KIND_ARGB:
+        return type == UL_PROG_DAYLIGHT;
+    case UL_KIND_RELAY:
+        return type == UL_PROG_WINDOW;
+    default:
+        return false;
+    }
+}
+
 #define FAIL(...) do { if (err && errlen) snprintf(err, errlen, __VA_ARGS__); return -1; } while (0)
 
 int ul_mapping_validate(const ul_board_desc_t *b, ul_config_t *c, char *err, size_t errlen)
@@ -176,6 +193,21 @@ int ul_mapping_validate(const ul_board_desc_t *b, ul_config_t *c, char *err, siz
         } else if (d->n_feed_times) {
             FAIL("output %s: only a feeder has feed_times", d->key);
         }
+        if (d->program[0]) {
+            const ul_program_t *p = NULL;
+            for (int k = 0; k < c->n_programs; k++) {
+                if (strcmp(c->programs[k].id, d->program) == 0) {
+                    p = &c->programs[k];
+                }
+            }
+            if (!p) {
+                FAIL("output %s: program %s is not in the config", d->key, d->program);
+            }
+            if (!ul_program_fits(p->type, d->kind)) {
+                FAIL("output %s: a %s can't follow %s %s", d->key, ul_kind_name(d->kind),
+                     p->type == UL_PROG_DAYLIGHT ? "daylight curve" : "timer", p->id);
+            }
+        }
         /* Phase 1 drivers render solid colors only. */
         d->caps = ul_kind_caps(d->kind) & ~(uint32_t)UL_CAP_EFFECT;
     }
@@ -218,7 +250,6 @@ void ul_state_init(ul_out_state_t *s, const ul_output_def_t *d)
 
 int ul_state_apply(ul_out_state_t *s, const ul_output_def_t *d, const ul_state_msg_t *m, bool live)
 {
-    (void)live;
     if (m->fields & UL_F_SEQ) {
         if (s->seq_seen && m->seq <= s->last_seq) {
             return 0;
@@ -254,7 +285,61 @@ int ul_state_apply(ul_out_state_t *s, const ul_output_def_t *d, const ul_state_m
     if (m->fields & UL_F_SRC) {
         memcpy(c->src, m->src, sizeof(c->src));
     }
+    if (!live) {
+        /* A set is the full desired state: auto absent is false, no hold without auto. */
+        c->auto_ = (m->fields & UL_F_AUTO) && m->auto_;
+        c->manual_until = c->auto_ && (m->fields & UL_F_MANUAL_UNTIL) ? m->manual_until : 0;
+    }
     return 1;
+}
+
+/* ---------- programs ---------- */
+
+bool ul_state_follows(const ul_output_def_t *d, const ul_state_msg_t *cur, int64_t now)
+{
+    return d->program[0] && cur->auto_ && cur->manual_until <= now;
+}
+
+void ul_state_keep_look(ul_state_msg_t *cur, const ul_state_msg_t *before)
+{
+    cur->on = before->on;
+    cur->level = before->level;
+    cur->cct = before->cct;
+    memcpy(cur->color, before->color, sizeof(cur->color));
+    cur->white = before->white;
+    memcpy(cur->effect, before->effect, sizeof(cur->effect));
+    memcpy(cur->mode, before->mode, sizeof(cur->mode));
+    memcpy(cur->src, before->src, sizeof(cur->src));
+}
+
+static bool near(float a, float b)
+{
+    return fabsf(a - b) < 0.00005f;
+}
+
+bool ul_state_apply_look(ul_state_msg_t *cur, const ul_output_def_t *d, const ul_state_msg_t *look)
+{
+    ul_state_msg_t before = *cur;
+    uint32_t caps = d->caps;
+    cur->on = look->on;
+    /* Off keeps the last look, so a later on alone shows something. */
+    if (look->on) {
+        if ((look->fields & UL_F_LEVEL) && (caps & UL_CAP_LEVEL)) {
+            cur->level = look->level;
+        }
+        if ((look->fields & UL_F_CCT) && (caps & UL_CAP_CCT)) {
+            cur->cct = clamp_cct(d, look->cct);
+        }
+        if ((look->fields & UL_F_COLOR) && (caps & UL_CAP_COLOR)) {
+            memcpy(cur->color, look->color, 3);
+        }
+        if ((look->fields & UL_F_WHITE) && (caps & UL_CAP_WHITE)) {
+            cur->white = look->white;
+        }
+    }
+    return cur->on != before.on ||
+           (cur->on && (!near(cur->level, before.level) || cur->cct != before.cct ||
+                        memcmp(cur->color, before.color, 3) != 0 || !near(cur->white, before.white)));
 }
 
 /* ---------- rendering ---------- */
